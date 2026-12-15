@@ -27,4 +27,4 @@ serde_json = "1"
 # The portable Windows desktop cannot rely on sqlite3.dll being installed.
 [target.'cfg(windows)'.dependencies]
 libsqlite3-sys = { version = "0.41.0", features = ["bundled"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO"] }
