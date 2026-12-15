@@ -561,7 +561,7 @@ impl LiveListMotionState {
     }
 
     pub(super) fn request_latest_page(&self, provider: &mut viewport_provider::ViewportProvider) {
-        let Some((local_section, Some(filter))) = &self.paged_scope else {
+        let Some((_, Some(filter))) = &self.paged_scope else {
             return;
         };
         if provider
@@ -575,15 +575,13 @@ impl LiveListMotionState {
         // The preview remains visible while this request is in flight.
         let (start_ns, end_ns) = provider.bounds.absolute();
         let scope = crate::remote::range_view::Scope {
-            local_section: *local_section,
+            local_section: provider.local_section(),
             through_id: provider.through_id,
             start_ns,
             end_ns,
             filter: filter.clone(),
         };
-        if let Err(error) = provider.page(scope, None) {
-            provider.error = Some(error);
-        }
+        let _ = provider.page(scope, None);
     }
 }
 

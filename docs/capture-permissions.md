@@ -6,9 +6,9 @@ Pakt separates **offline analysis** from **live packet capture** so everyday tra
 
 ## Offline Analysis (All Platforms)
 
-Opening `.pcap` / `.pcapng` files in the desktop workbench, running `protocol-analyzer-cli inspect / analyze / query / attribution`, or exporting time-range subsets requires **no root, `sudo`, or Administrator privileges** on any operating system.
+Opening `.pcap` / `.pcapng` files on macOS/Linux or running `pakt-cli` / `protocol-analyzer-cli inspect / analyze / query / attribution` and exporting time-range subsets requires **no root, `sudo`, or Administrator privileges**.
 
-Always run offline inspection under a standard unprivileged user account.
+Prefer running untrusted offline inspection under a standard unprivileged user account (on Windows, use the unprivileged `tools\pakt-cli.exe` binary for offline CLI workflows).
 
 ---
 
@@ -34,10 +34,11 @@ Pakt supports two built-in macOS capture modes—neither installs kernel extensi
 
 Pakt requires **zero third-party drivers** on Windows—no Npcap or WinPcap installation is needed.
 
-### Normal Launch vs. Elevated Live Capture
+### Automatic UAC Elevation vs. Unprivileged CLI & Dev Builds
 
-- `Protocol Analyzer.exe` embeds a Win32 application manifest (`crates/desktop/assets/ProtocolAnalyzer.manifest`) specifying `requestedExecutionLevel level="asInvoker"`, so double-clicking the app always starts with standard user privileges for offline inspection and remote SSH connections.
-- To perform **local live capture**, close the unelevated window, right-click `Protocol Analyzer.exe` (or a terminal running `protocol-analyzer-cli.exe`), and select **Run as administrator**.
+- Release builds of `Pakt.exe` embed `crates/desktop/assets/ProtocolAnalyzer.manifest` with `requestedExecutionLevel level="requireAdministrator"`, so double-clicking `Pakt.exe` prompts for UAC Administrator elevation automatically and local live capture works out of the box.
+- Debug and test builds embed `crates/desktop/assets/ProtocolAnalyzer.dev.manifest` (`level="asInvoker"`) so `cargo test` and local development runs stay unelevated; you can override the embedded level at build time with `PAKT_WIN_EXECUTION_LEVEL=asInvoker` or `PAKT_WIN_EXECUTION_LEVEL=requireAdministrator`.
+- `tools\pakt-cli.exe` (`protocol-analyzer-cli.exe`) stays unprivileged for offline CLI workflows; to run **local live capture** from the CLI, launch your terminal with **Run as administrator**.
 
 ### Built-In Windows Capture Backends
 

@@ -5,9 +5,9 @@ use crate::{source::Packet, theme};
 #[path = "ui/hover_card.rs"]
 pub(crate) mod hover_card;
 
-pub(crate) const ROW_HEIGHT: f32 = 25.0;
-const STACKED_ROW_HEIGHT: f32 = 36.0;
-const ROW_TOP_LINE: f32 = 18.0;
+pub(crate) const ROW_HEIGHT: f32 = 26.0;
+const STACKED_ROW_HEIGHT: f32 = 40.0;
+const ROW_TOP_LINE: f32 = 20.0;
 const SCROLLBAR_GUTTER: f32 = 13.0;
 const TIME_GAP: f32 = 6.0;
 
@@ -309,7 +309,7 @@ impl ColumnWidths {
 
 fn leading_offsets(compact: bool) -> (f32, f32) {
     if compact {
-        (16.0, 51.0)
+        (16.0, 58.0)
     } else {
         (24.0, 89.0)
     }
@@ -395,21 +395,37 @@ pub(super) fn headings(ui: &mut egui::Ui, widths: &ColumnWidths) {
             align,
         );
     };
+    let heading_font = FontId::proportional(11.0);
     let badge_left = rect.left() + if columns.compact { 7.0 } else { 9.0 };
-    let protocol_heading = Rect::from_min_max(
-        Pos2::new(
-            badge_left.min(columns.protocol.right()),
-            columns.protocol.top(),
-        ),
-        columns.protocol.max,
-    );
     let lang = crate::i18n::current(ui.ctx());
+    let protocol_label = crate::i18n::t(lang, "Protocol", "协议");
+    let stacked_label = crate::i18n::t(lang, "Protocol / Endpoints", "协议 / 端点");
+    let max_heading_right = if widths.stack_endpoints {
+        columns.captured.map_or(columns.time.left(), |c| c.left()) - 4.0
+    } else {
+        columns.endpoints.left() - 4.0
+    }
+    .max(columns.protocol.right());
+    let min_protocol_right =
+        badge_left + measure(ui, protocol_label, &heading_font).max(46.0);
+    let protocol_right = columns
+        .protocol
+        .right()
+        .max(min_protocol_right)
+        .min(max_heading_right);
+    let protocol_heading = Rect::from_min_max(
+        Pos2::new(badge_left.min(protocol_right), columns.protocol.top()),
+        Pos2::new(protocol_right, columns.protocol.bottom()),
+    );
     heading(
         protocol_heading,
-        if widths.stack_endpoints && widths.captured.is_none() && columns.protocol.width() >= 56.0 {
-            crate::i18n::t(lang, "Protocol / Endpoints", "协议 / 端点")
+        if widths.stack_endpoints
+            && widths.captured.is_none()
+            && protocol_heading.width() >= measure(ui, stacked_label, &heading_font).max(56.0)
+        {
+            stacked_label
         } else {
-            crate::i18n::t(lang, "Protocol", "协议")
+            protocol_label
         },
         Align::Min,
     );
@@ -546,7 +562,7 @@ fn paint_protocol_badge(
     let desired_width = natural_width + pad_x * 2.0;
     let pill_width = desired_width.min(max_width);
     if pill_width >= 16.0 {
-        let pill_height = (protocol_col.height() - 4.0).clamp(14.0, 17.0);
+        let pill_height = (protocol_col.height() - 4.0).clamp(14.0, 17.5);
         let pill = Rect::from_min_size(
             Pos2::new(badge_left, protocol_col.center().y - pill_height * 0.5),
             Vec2::new(pill_width, pill_height),
@@ -567,7 +583,10 @@ fn paint_protocol_badge(
             },
             text_rect.center().y - galley.size().y * 0.5,
         );
-        painter.with_clip_rect(text_rect).galley(p, galley, color);
+        let clip_rect = text_rect
+            .expand2(Vec2::new(0.0, 1.5))
+            .intersect(painter.clip_rect());
+        painter.with_clip_rect(clip_rect).galley(p, galley, color);
         pill.right()
     } else {
         let p = Pos2::new(
@@ -676,7 +695,7 @@ fn paint_smart_summary(
             let desired = natural + pad_x * 2.0;
             let pill_w = desired.min(avail);
             if pill_w >= 18.0 {
-                let pill_h = (rect.height() - 5.0).clamp(13.0, 16.0);
+                let pill_h = (rect.height() - 4.5).clamp(13.5, 16.5);
                 let pill = Rect::from_min_size(
                     Pos2::new(cursor_x, rect.center().y - pill_h * 0.5),
                     Vec2::new(pill_w, pill_h),
@@ -697,8 +716,11 @@ fn paint_smart_summary(
                     },
                     text_rect.center().y - galley.size().y * 0.5,
                 );
+                let clip_rect = text_rect
+                    .expand2(Vec2::new(0.0, 1.5))
+                    .intersect(painter.clip_rect());
                 painter
-                    .with_clip_rect(text_rect)
+                    .with_clip_rect(clip_rect)
                     .galley(p, galley, badge_color);
                 cursor_x = pill.right() + 5.0;
             }
@@ -1474,7 +1496,7 @@ pub(super) fn analysis_row(
     clicked
 }
 
-pub(super) const ANALYSIS_ROW_HEIGHT: f32 = 40.0;
+pub(super) const ANALYSIS_ROW_HEIGHT: f32 = 44.0;
 
 fn endpoint(painter: &egui::Painter, rect: Rect, value: &str, font: &FontId) {
     if rect.width() <= 0.0 {

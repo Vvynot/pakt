@@ -228,9 +228,9 @@ pub(super) struct WatchRowView {
 }
 
 impl WatchRowView {
-    fn from_sample(sample: WatchLiveSample) -> Self {
+    fn from_sample(lang: crate::i18n::Language, sample: WatchLiveSample) -> Self {
         let name = if sample.name.trim().is_empty() {
-            "未命名规则".to_owned()
+            crate::i18n::t(lang, "Untitled Rule", "未命名规则").to_owned()
         } else {
             sample.name
         };
@@ -255,7 +255,12 @@ impl WatchRowView {
             .saturating_add(self.other_bps)
     }
 
+    #[cfg(test)]
     pub(super) fn rate_text(&self, is_live: bool) -> String {
+        self.rate_text_localized(crate::i18n::Language::ZhCn, is_live)
+    }
+
+    pub(super) fn rate_text_localized(&self, lang: crate::i18n::Language, is_live: bool) -> String {
         if is_live {
             if self.up_bps > 0 && self.down_bps > 0 {
                 format!(
@@ -266,6 +271,8 @@ impl WatchRowView {
             } else {
                 speed(self.total_bps())
             }
+        } else if lang.is_en() {
+            format!("{} frames", format_count(self.total_frames))
         } else {
             format!("{} 帧", format_count(self.total_frames))
         }
@@ -345,6 +352,7 @@ impl ErrorKpiSummary {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DashboardModel {
+    pub lang: crate::i18n::Language,
     pub phase: Phase,
     pub status_title: String,
     pub interface_pill_text: String,
@@ -414,7 +422,15 @@ impl DashboardModel {
 
     pub(super) fn compact_warning_label(&self) -> String {
         let n = format_count(self.warning_count.max(1));
-        if self.warning_has_rst && self.warning_has_other {
+        if self.lang.is_en() {
+            if self.warning_has_rst && self.warning_has_other {
+                format!("Notice · {n} resets/alerts")
+            } else if self.warning_has_rst {
+                format!("Notice · {n} resets")
+            } else {
+                format!("Notice · {n} alerts")
+            }
+        } else if self.warning_has_rst && self.warning_has_other {
             format!("注意 · {n} 次连接重置/提示")
         } else if self.warning_has_rst {
             format!("注意 · {n} 次连接重置")
@@ -449,29 +465,58 @@ fn is_error_alert(alert: &RecentAlert) -> bool {
     alert.severity >= 2
 }
 
+#[cfg(test)]
 fn format_relative_age(alert_time_ns: u64, now_ns: u64) -> String {
+    format_relative_age_localized(crate::i18n::Language::ZhCn, alert_time_ns, now_ns)
+}
+
+fn format_relative_age_localized(
+    lang: crate::i18n::Language,
+    alert_time_ns: u64,
+    now_ns: u64,
+) -> String {
     if alert_time_ns == 0 || now_ns == 0 {
         return String::new();
     }
     if alert_time_ns > now_ns {
         let ahead_secs = (alert_time_ns - now_ns) / 1_000_000_000;
         return if ahead_secs <= 5 {
-            "刚刚".to_owned()
+            crate::i18n::t(lang, "Just now", "刚刚").to_owned()
         } else {
             String::new()
         };
     }
     let secs = (now_ns - alert_time_ns) / 1_000_000_000;
-    match secs {
-        0..=1 => "刚刚".to_owned(),
-        2..=59 => format!("{secs}s 前"),
-        60..=3599 => format!("{}m 前", secs / 60),
-        3600..=86399 => format!("{}h 前", secs / 3600),
-        _ => String::new(),
+    if lang.is_en() {
+        match secs {
+            0..=1 => "Just now".to_owned(),
+            2..=59 => format!("{secs}s ago"),
+            60..=3599 => format!("{}m ago", secs / 60),
+            3600..=86399 => format!("{}h ago", secs / 3600),
+            _ => String::new(),
+        }
+    } else {
+        match secs {
+            0..=1 => "刚刚".to_owned(),
+            2..=59 => format!("{secs}s 前"),
+            60..=3599 => format!("{}m 前", secs / 60),
+            3600..=86399 => format!("{}h 前", secs / 3600),
+            _ => String::new(),
+        }
     }
 }
 
+#[cfg(test)]
 fn build_topo_views(
+    apps: &[MiniAppNode],
+    peers: &[MiniPeerNode],
+    links: &[MiniLink],
+) -> (Vec<TopoAppView>, Vec<TopoPeerView>, Vec<TopoLinkView>) {
+    build_topo_views_localized(crate::i18n::Language::ZhCn, apps, peers, links)
+}
+
+fn build_topo_views_localized(
+    lang: crate::i18n::Language,
     apps: &[MiniAppNode],
     peers: &[MiniPeerNode],
     links: &[MiniLink],
@@ -491,7 +536,7 @@ fn build_topo_views(
             TopoAppView {
                 raw_name: app.name.clone(),
                 name: if friendly.trim().is_empty() {
-                    "未知进程".to_owned()
+                    crate::i18n::t(lang, "Unknown Process", "未知进程").to_owned()
                 } else {
                     friendly
                 },
@@ -523,7 +568,7 @@ fn build_topo_views(
                     .as_deref()
                     .map(friendly_process_name)
                     .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "远端节点".to_owned())
+                    .unwrap_or_else(|| crate::i18n::t(lang, "Remote Peer", "远端节点").to_owned())
             };
             TopoPeerView {
                 raw_label: peer.label.clone(),
@@ -556,7 +601,11 @@ fn build_topo_views(
     (topo_apps, topo_peers, topo_links)
 }
 
-fn build_alert_feed(alerts: &[RecentAlert], now_ns: u64) -> Vec<AlertFeedRow> {
+fn build_alert_feed(
+    lang: crate::i18n::Language,
+    alerts: &[RecentAlert],
+    now_ns: u64,
+) -> Vec<AlertFeedRow> {
     let chronological = alerts.len() > 1
         && alerts.first().is_some_and(|first| {
             alerts
@@ -587,7 +636,7 @@ fn build_alert_feed(alerts: &[RecentAlert], now_ns: u64) -> Vec<AlertFeedRow> {
                 app,
                 endpoint,
                 count: a.count.max(1),
-                age_text: format_relative_age(a.time_ns, now_ns),
+                age_text: format_relative_age_localized(lang, a.time_ns, now_ns),
             }
         })
         .collect()
@@ -615,20 +664,38 @@ impl DashboardModel {
         watch_samples: Vec<WatchLiveSample>,
         now_ns: u64,
     ) -> Self {
+        Self::from_recorder_with_telemetry_and_watches_localized(
+            super::load_saved_language(),
+            r,
+            telemetry,
+            watch_samples,
+            now_ns,
+        )
+    }
+
+    pub(super) fn from_recorder_with_telemetry_and_watches_localized(
+        lang: crate::i18n::Language,
+        r: &Recorder,
+        telemetry: TelemetrySnapshot,
+        watch_samples: Vec<WatchLiveSample>,
+        now_ns: u64,
+    ) -> Self {
         let s = &r.state;
         let live = s.phase == Phase::Live;
         let has_pub = s.publication.is_some();
         let has_error_state = s.save_error.is_some() || s.failed.is_some();
 
         let status_title = match s.phase {
-            Phase::Live => "实时监控".to_owned(),
-            Phase::Request => "等待系统授权".to_owned(),
-            Phase::Stopping | Phase::Saving => "正在停止监控".to_owned(),
+            Phase::Live => crate::i18n::t(lang, "Live Capture", "实时监控").to_owned(),
+            Phase::Request => crate::i18n::t(lang, "Authorizing", "等待系统授权").to_owned(),
+            Phase::Stopping | Phase::Saving => {
+                crate::i18n::t(lang, "Stopping", "正在停止监控").to_owned()
+            }
             Phase::Idle => {
                 if has_error_state {
-                    "监控异常".to_owned()
+                    crate::i18n::t(lang, "Capture Error", "监控异常").to_owned()
                 } else {
-                    "监控待机".to_owned()
+                    crate::i18n::t(lang, "Standby", "监控待机").to_owned()
                 }
             }
         };
@@ -637,7 +704,7 @@ impl DashboardModel {
         let iface = if !s.interface.trim().is_empty() {
             s.interface.trim()
         } else {
-            "未选择"
+            crate::i18n::t(lang, "Unselected", "未选择")
         };
         let local_ip = r
             .local_ip
@@ -660,28 +727,28 @@ impl DashboardModel {
             Phase::Idle => QuickAction {
                 tag: ACTION_START_MONITOR,
                 symbol: "play.circle.fill",
-                label: "开始监控",
+                label: crate::i18n::t(lang, "Start", "开始监控"),
                 enabled: true,
                 tone: PillTone::Success,
             },
             Phase::Live => QuickAction {
                 tag: ACTION_STOP_OR_SAVE,
                 symbol: "stop.circle.fill",
-                label: "停止监控",
+                label: crate::i18n::t(lang, "Stop", "停止监控"),
                 enabled: true,
                 tone: PillTone::Danger,
             },
             Phase::Request => QuickAction {
                 tag: ACTION_STOP_OR_SAVE,
                 symbol: "xmark.circle",
-                label: "取消授权",
+                label: crate::i18n::t(lang, "Cancel", "取消授权"),
                 enabled: true,
                 tone: PillTone::Danger,
             },
             Phase::Stopping | Phase::Saving => QuickAction {
                 tag: ACTION_STOP_OR_SAVE,
                 symbol: "hourglass",
-                label: "正在停止…",
+                label: crate::i18n::t(lang, "Stopping…", "正在停止…"),
                 enabled: false,
                 tone: PillTone::Neutral,
             },
@@ -690,21 +757,21 @@ impl DashboardModel {
             QuickAction {
                 tag: ACTION_WORKBENCH,
                 symbol: "macwindow",
-                label: "工作台",
+                label: crate::i18n::t(lang, "Workbench", "工作台"),
                 enabled: true,
                 tone: PillTone::Accent,
             },
             QuickAction {
                 tag: ACTION_LAST_MINUTE,
                 symbol: "clock.arrow.circlepath",
-                label: "近 1 分",
+                label: crate::i18n::t(lang, "Last 1m", "近 1 分"),
                 enabled: has_pub,
                 tone: PillTone::Neutral,
             },
             QuickAction {
                 tag: ACTION_MARK,
                 symbol: "flag.fill",
-                label: "标记",
+                label: crate::i18n::t(lang, "Mark", "标记"),
                 enabled: live && has_pub,
                 tone: PillTone::Neutral,
             },
@@ -802,16 +869,20 @@ impl DashboardModel {
         let watches = watch_samples
             .into_iter()
             .take(MAX_STATUS_WATCHES)
-            .map(WatchRowView::from_sample)
+            .map(|sample| WatchRowView::from_sample(lang, sample))
             .collect();
 
-        let (topo_apps, topo_peers, topo_links) =
-            build_topo_views(&telemetry.top_apps, &telemetry.top_peers, &telemetry.links);
+        let (topo_apps, topo_peers, topo_links) = build_topo_views_localized(
+            lang,
+            &telemetry.top_apps,
+            &telemetry.top_peers,
+            &telemetry.links,
+        );
 
         let dropped = r.effective_kernel_dropped();
         let error_kpis =
             ErrorKpiSummary::from_counts(&telemetry.errors, &telemetry.severe_errors, dropped);
-        let recent_alerts = build_alert_feed(&telemetry.recent_alerts, now_ns);
+        let recent_alerts = build_alert_feed(lang, &telemetry.recent_alerts, now_ns);
         let has_any_error = telemetry.total_error_frames > 0
             || telemetry.severe_errors.total() > 0
             || dropped > 0
@@ -838,13 +909,18 @@ impl DashboardModel {
         let has_any_warning = !has_any_error && (warning_count > 0 || !recent_alerts.is_empty());
 
         Self {
+            lang,
             phase: s.phase,
             status_title,
             interface_pill_text,
             can_cycle_interface,
             show_elapsed,
             elapsed_text,
-            quit_label: if r.quit_when_closed { "强退" } else { "退出" },
+            quit_label: if r.quit_when_closed {
+                crate::i18n::t(lang, "Force", "强退")
+            } else {
+                crate::i18n::t(lang, "Quit", "退出")
+            },
             quit_in_progress: r.quit_when_closed,
             has_error_state,
             actions,
@@ -1403,13 +1479,14 @@ impl Layout {
         let clear_alerts_btn = if model.has_any_error || model.has_any_warning {
             let btn_w = 36.0;
             let btn_h = 18.0;
+            let right_w = if model.lang.is_en() { 52.0 } else { 46.0 };
             let hdr_h = if health_expanded {
                 HEALTH_ERR_HEADER_HEIGHT
             } else {
                 HEALTH_BAR_HEIGHT
             };
             Some(RectF::new(
-                diagnostics_card.x + diagnostics_card.w - 10.0 - 46.0 - 6.0 - btn_w,
+                diagnostics_card.x + diagnostics_card.w - 10.0 - right_w - 6.0 - btn_w,
                 diagnostics_card.y + (hdr_h - btn_h) * 0.5,
                 btn_w,
                 btn_h,
@@ -1964,12 +2041,31 @@ fn compact_bytes_short(bytes: u64) -> String {
     }
 }
 
+#[cfg(test)]
 fn format_cumulative_totals(down_total: u64, up_total: u64, other_total: u64) -> (String, String) {
+    format_cumulative_totals_localized(
+        crate::i18n::Language::ZhCn,
+        down_total,
+        up_total,
+        other_total,
+    )
+}
+
+fn format_cumulative_totals_localized(
+    lang: crate::i18n::Language,
+    down_total: u64,
+    up_total: u64,
+    other_total: u64,
+) -> (String, String) {
     let has_total_split = other_total == 0 || down_total > 0 || up_total > 0;
     let down_cum_text = if has_total_split {
         format_bytes(down_total)
     } else {
-        format!("其他 {}", format_bytes(other_total))
+        format!(
+            "{} {}",
+            crate::i18n::t(lang, "Other", "其他"),
+            format_bytes(other_total)
+        )
     };
     let up_cum_text = if has_total_split {
         format_bytes(up_total)
@@ -1979,12 +2075,21 @@ fn format_cumulative_totals(down_total: u64, up_total: u64, other_total: u64) ->
     (down_cum_text, up_cum_text)
 }
 
+#[cfg(test)]
 pub(super) fn format_scrub_readout(
     bin: &TimelinePoint,
     age_secs: usize,
 ) -> (String, Option<(String, bool)>) {
+    format_scrub_readout_localized(crate::i18n::Language::ZhCn, bin, age_secs)
+}
+
+pub(super) fn format_scrub_readout_localized(
+    lang: crate::i18n::Language,
+    bin: &TimelinePoint,
+    age_secs: usize,
+) -> (String, Option<(String, bool)>) {
     let prefix = if age_secs == 0 {
-        "现在".to_owned()
+        crate::i18n::t(lang, "Now", "现在").to_owned()
     } else {
         format!("-{age_secs}s")
     };
@@ -1999,11 +2104,28 @@ pub(super) fn format_scrub_readout(
         )
     };
     let badge = if bin.errors > 0 {
-        Some((format!("{} 异常", bin.errors), true))
+        Some((
+            if lang.is_en() {
+                format!("{} err", bin.errors)
+            } else {
+                format!("{} 异常", bin.errors)
+            },
+            true,
+        ))
     } else if bin.warnings > 0 {
-        Some((format!("{} 警告", bin.warnings), false))
+        Some((
+            if lang.is_en() {
+                format!("{} warn", bin.warnings)
+            } else {
+                format!("{} 警告", bin.warnings)
+            },
+            false,
+        ))
     } else if bin.marked {
-        Some(("◆ 已标记".to_owned(), false))
+        Some((
+            crate::i18n::t(lang, "◆ Marked", "◆ 已标记").to_owned(),
+            false,
+        ))
     } else {
         None
     };
@@ -3146,7 +3268,7 @@ fn draw_dashboard(
             Some(p.success.with_alpha(0.65)),
         );
         draw_text(
-            "已复制",
+            crate::i18n::t(model.lang, "Copied", "已复制"),
             layout.elapsed_badge,
             &f_quit,
             p.success,
@@ -3337,28 +3459,45 @@ fn draw_dashboard(
     } else {
         "—".to_owned()
     };
-    let (down_cum_text, up_cum_text) =
-        format_cumulative_totals(model.down_total, model.up_total, model.other_total);
+    let lang = model.lang;
+    let (down_cum_text, up_cum_text) = format_cumulative_totals_localized(
+        lang,
+        model.down_total,
+        model.up_total,
+        model.other_total,
+    );
     let peak_hovered = hovered == Some(HoverTarget::ResetPeak) && model.chart_peak_bps > 0;
     let peak_sub = if peak_hovered {
-        "↺ 重置峰值".to_owned()
+        crate::i18n::t(lang, "↺ Reset Peak", "↺ 重置峰值").to_owned()
+    } else if lang.is_en() {
+        format!("Peak {}", speed(model.chart_peak_bps))
     } else {
         format!("峰值 {}", speed(model.chart_peak_bps))
     };
     let pps_val = format!("{} pps", format_count(model.current_pps));
-    let flows_sub = format!("{} 连接", format_count(model.active_flows as u64));
+    let flows_sub = if lang.is_en() {
+        format!("{} flows", format_count(model.active_flows as u64))
+    } else {
+        format!("{} 连接", format_count(model.active_flows as u64))
+    };
 
     let kpi_cols = [
-        ("↑ 上行", p.up, up_rate_text, up_cum_text, p.text_tertiary),
         (
-            "↓ 下行",
+            crate::i18n::t(lang, "↑ Upload", "↑ 上行"),
+            p.up,
+            up_rate_text,
+            up_cum_text,
+            p.text_tertiary,
+        ),
+        (
+            crate::i18n::t(lang, "↓ Download", "↓ 下行"),
             p.down,
             down_rate_text,
             down_cum_text,
             p.text_tertiary,
         ),
         (
-            "总速率",
+            crate::i18n::t(lang, "Total Rate", "总速率"),
             p.text_secondary,
             speed(model.total_bps),
             peak_sub,
@@ -3369,7 +3508,7 @@ fn draw_dashboard(
             },
         ),
         (
-            "包速率",
+            crate::i18n::t(lang, "Packet Rate", "包速率"),
             p.text_secondary,
             pps_val,
             flows_sub,
@@ -3447,7 +3586,7 @@ fn draw_dashboard(
         fill_rounded_rect(pps_seg, 3.5, p.segment_active_bg, None);
     }
     draw_text(
-        "速率",
+        crate::i18n::t(lang, "Rate", "速率"),
         bytes_seg,
         &f_micro_med,
         if !timeline_pps_mode {
@@ -3459,7 +3598,7 @@ fn draw_dashboard(
         NSLineBreakMode::ByClipping,
     );
     draw_text(
-        "包数",
+        crate::i18n::t(lang, "PPS", "包数"),
         pps_seg,
         &f_micro_med,
         if timeline_pps_mode {
@@ -3483,7 +3622,7 @@ fn draw_dashboard(
     if let Some(idx) = scrub_idx {
         let bin = &model.timeline[idx];
         let age_secs = model.timeline.len().saturating_sub(1 + idx);
-        let (readout, badge) = format_scrub_readout(bin, age_secs);
+        let (readout, badge) = format_scrub_readout_localized(lang, bin, age_secs);
         let badge_w = if badge.is_some() { 54.0 } else { 0.0 };
         let main_w = (sub_avail_w - badge_w - if badge.is_some() { 4.0 } else { 0.0 }).max(40.0);
         draw_text(
@@ -3505,7 +3644,7 @@ fn draw_dashboard(
             );
         }
     } else {
-        let title_str = "实时时间轴 · 60s";
+        let title_str = crate::i18n::t(lang, "Live Timeline · 60s", "实时时间轴 · 60s");
         let title_w = measure_text_width(title_str, &f_kpi_caption).ceil();
         draw_text(
             title_str,
@@ -3515,7 +3654,7 @@ fn draw_dashboard(
             NSTextAlignment::Left,
             NSLineBreakMode::ByClipping,
         );
-        let suffix_str = "· 对数";
+        let suffix_str = crate::i18n::t(lang, "· Log", "· 对数");
         let suffix_x = sub_left_x + title_w + 3.0;
         let suffix_w = measure_text_width(suffix_str, &f_micro).ceil();
         draw_text(
@@ -3529,7 +3668,17 @@ fn draw_dashboard(
         let mut lx = suffix_x + suffix_w + 8.0;
         let cy = tc.y + 57.0;
         let legend_items: &[(&str, Rgba, f64)] = if timeline_pps_mode {
-            &[("包/秒", p.pps, 32.0), ("异常", p.danger, 24.0)]
+            if lang.is_en() {
+                &[("PPS", p.pps, 22.0), ("Err", p.danger, 18.0)]
+            } else {
+                &[("包/秒", p.pps, 32.0), ("异常", p.danger, 24.0)]
+            }
+        } else if lang.is_en() {
+            &[
+                ("Up", p.up, 18.0),
+                ("Down", p.down, 28.0),
+                ("Err", p.danger, 18.0),
+            ]
         } else {
             &[
                 ("上行", p.up, 24.0),
@@ -3688,9 +3837,17 @@ fn draw_dashboard(
         );
         draw_text(
             if model.is_live {
-                "正在采集首秒流量样本…"
+                crate::i18n::t(
+                    lang,
+                    "Collecting initial traffic samples…",
+                    "正在采集首秒流量样本…",
+                )
             } else {
-                "开始监控后将显示近 60 秒实时吞吐与包速率"
+                crate::i18n::t(
+                    lang,
+                    "Start capture to see 60s live throughput & packet rate",
+                    "开始监控后将显示近 60 秒实时吞吐与包速率",
+                )
             },
             plot,
             &f_mono_small,
@@ -3700,7 +3857,7 @@ fn draw_dashboard(
         );
     }
 
-    // Bottom axis labels (-60s / -30s / 现在)
+    // Bottom axis labels (-60s / -30s / Now)
     let axis_y = tc.y + 139.0;
     draw_text(
         "-60s",
@@ -3719,7 +3876,7 @@ fn draw_dashboard(
         NSLineBreakMode::ByClipping,
     );
     draw_text(
-        "现在",
+        crate::i18n::t(lang, "Now", "现在"),
         RectF::new(plot.x + plot.w - 44.0, axis_y, 44.0, 12.0),
         &f_micro,
         p.text_tertiary,
@@ -3735,7 +3892,7 @@ fn draw_dashboard(
 
     draw_symbol("pin.fill", wc.x + 15.5, wc.y + 12.5, 9.5, p.accent);
     draw_text(
-        "钉选盯盘",
+        crate::i18n::t(lang, "Watchlist", "钉选盯盘"),
         RectF::new(wc.x + 24.0, wc.y + 4.0, 74.0, 16.0),
         &f_section,
         p.text_primary,
@@ -3743,7 +3900,9 @@ fn draw_dashboard(
         NSLineBreakMode::ByClipping,
     );
     let watch_meta = if model.watches.is_empty() {
-        "未钉选".to_owned()
+        crate::i18n::t(lang, "None pinned", "未钉选").to_owned()
+    } else if lang.is_en() {
+        format!("{} pinned · Click to open", model.watches.len())
     } else {
         format!("{} 项监控 · 点击跳转工作台", model.watches.len())
     };
@@ -3767,7 +3926,11 @@ fn draw_dashboard(
 
     if model.watches.is_empty() {
         draw_text(
-            "在工作台点「钉选监控」可将关注应用、域名或规则固定到此独立盯盘",
+            crate::i18n::t(
+                lang,
+                "Click \"Pin Track\" in Workbench to pin apps, domains, or rules here",
+                "在工作台点「钉选监控」可将关注应用、域名或规则固定到此独立盯盘",
+            ),
             RectF::new(wc.x + 10.0, wc.y + WATCH_HEADER_HEIGHT, wc.w - 20.0, WATCH_EMPTY_HEIGHT),
             &f_mono_small,
             p.text_tertiary,
@@ -3878,7 +4041,7 @@ fn draw_dashboard(
             // Right-aligned live rate (between sparkline and unpin button)
             let rate_x = spark_rect.x + spark_rect.w + 6.0;
             let rate_w = (unpin.x - 4.0 - rate_x).max(40.0);
-            let rate_str = watch.rate_text(model.is_live);
+            let rate_str = watch.rate_text_localized(lang, model.is_live);
             let rate_color = if model.is_live && watch.total_bps() > 0 {
                 p.text_primary
             } else {
@@ -3940,20 +4103,25 @@ fn draw_dashboard(
     } else {
         TOPO_HEADER_HEIGHT
     };
+    let topo_title_w = if lang.is_en() { 84.0 } else { 52.0 };
     draw_text(
-        "实时拓扑",
-        RectF::new(topc.x + 12.0, topc.y, 52.0, topo_hdr_h),
+        crate::i18n::t(lang, "Live Topology", "实时拓扑"),
+        RectF::new(topc.x + 12.0, topc.y, topo_title_w, topo_hdr_h),
         &f_section,
         p.text_primary,
         NSTextAlignment::Left,
         NSLineBreakMode::ByClipping,
     );
     let topo_sub = if model.active_apps > 0 || model.active_peers > 0 {
-        format!("{} 应用 · {} 远端", model.active_apps, model.active_peers)
+        if lang.is_en() {
+            format!("{} apps · {} peers", model.active_apps, model.active_peers)
+        } else {
+            format!("{} 应用 · {} 远端", model.active_apps, model.active_peers)
+        }
     } else {
-        "暂无活跃连接".to_owned()
+        crate::i18n::t(lang, "No active flows", "暂无活跃连接").to_owned()
     };
-    let sub_x = topc.x + 68.0;
+    let sub_x = topc.x + 12.0 + topo_title_w + 4.0;
     let sub_w = (layout.topo_collapse_btn.x - 6.0 - sub_x).max(40.0);
     draw_text(
         &topo_sub,
@@ -3982,9 +4150,9 @@ fn draw_dashboard(
     );
     draw_text(
         if layout.topology_collapsed {
-            "展开 ▾"
+            crate::i18n::t(lang, "Show ▾", "展开 ▾")
         } else {
-            "收起 ▴"
+            crate::i18n::t(lang, "Hide ▴", "收起 ▴")
         },
         layout.topo_collapse_btn,
         &f_micro_med,
@@ -4000,7 +4168,7 @@ fn draw_dashboard(
     // Open in workbench button
     let open_hover = hovered == Some(HoverTarget::OpenTopology);
     draw_text(
-        "工作台 ›",
+        crate::i18n::t(lang, "Open ›", "工作台 ›"),
         layout.topo_open_btn,
         &f_mono_med,
         if open_hover || topo_card_hover {
@@ -4015,7 +4183,11 @@ fn draw_dashboard(
     if !layout.topology_collapsed {
         if model.topo_apps.is_empty() && model.topo_peers.is_empty() {
             draw_text(
-                "开始监控后实时呈现应用与远端流向拓扑",
+                crate::i18n::t(
+                    lang,
+                    "Start capture to see live app-to-peer topology",
+                    "开始监控后实时呈现应用与远端流向拓扑",
+                ),
                 layout.topology_area,
                 &f_mono_small,
                 p.text_tertiary,
@@ -4263,16 +4435,24 @@ fn draw_dashboard(
         }),
     );
 
-    let right_action_w = 46.0;
+    let right_action_w = if lang.is_en() { 52.0 } else { 46.0 };
     if !layout.health_expanded {
         // Sleek single-row 30pt healthy / calm-warning / standby bar
         let active_ok = model.is_live || model.has_pub;
         let (dot_c, status_label, status_color) = if model.has_any_warning {
             (p.warning, model.compact_warning_label(), p.warning)
         } else if active_ok {
-            (p.success, "✓ 网络正常".to_owned(), p.success)
+            (
+                p.success,
+                crate::i18n::t(lang, "✓ Healthy", "✓ 网络正常").to_owned(),
+                p.success,
+            )
         } else {
-            (p.text_tertiary, "待机就绪".to_owned(), p.text_secondary)
+            (
+                p.text_tertiary,
+                crate::i18n::t(lang, "Standby Ready", "待机就绪").to_owned(),
+                p.text_secondary,
+            )
         };
         fill_circle(dc.x + 14.0, dc.y + dc.h * 0.5, 3.2, dot_c);
 
@@ -4294,11 +4474,19 @@ fn draw_dashboard(
         let stats_x = dc.x + 22.0 + status_w + 8.0;
         let stats_w = (right_content_edge - stats_x).max(0.0);
         if (model.frames > 0 || model.bytes > 0) && stats_w >= 48.0 {
-            let stats = format!(
-                "{} 帧 · {}",
-                format_count(model.frames),
-                format_bytes(model.bytes)
-            );
+            let stats = if lang.is_en() {
+                format!(
+                    "{} frames · {}",
+                    format_count(model.frames),
+                    format_bytes(model.bytes)
+                )
+            } else {
+                format!(
+                    "{} 帧 · {}",
+                    format_count(model.frames),
+                    format_bytes(model.bytes)
+                )
+            };
             draw_text(
                 &stats,
                 RectF::new(stats_x, dc.y, stats_w, dc.h),
@@ -4326,7 +4514,7 @@ fn draw_dashboard(
                 },
             );
             draw_text(
-                "清除",
+                crate::i18n::t(lang, "Clear", "清除"),
                 clear_rect,
                 &f_micro_med,
                 if clear_hover {
@@ -4340,7 +4528,7 @@ fn draw_dashboard(
         }
 
         draw_text(
-            "诊断 ›",
+            crate::i18n::t(lang, "Details ›", "诊断 ›"),
             RectF::new(dc.x + dc.w - right_action_w - 10.0, dc.y, right_action_w, dc.h),
             &f_mono_med,
             if diag_hover { p.accent } else { p.text_secondary },
@@ -4355,9 +4543,10 @@ fn draw_dashboard(
             p.warning
         };
         fill_circle(dc.x + 14.0, dc.y + HEALTH_ERR_HEADER_HEIGHT * 0.5, 3.2, health_dot_color);
+        let diag_title_w = if lang.is_en() { 126.0 } else { 98.0 };
         draw_text(
-            "网络报错与诊断",
-            RectF::new(dc.x + 22.0, dc.y, 98.0, HEALTH_ERR_HEADER_HEIGHT),
+            crate::i18n::t(lang, "Diagnostics & Alerts", "网络报错与诊断"),
+            RectF::new(dc.x + 22.0, dc.y, diag_title_w, HEALTH_ERR_HEADER_HEIGHT),
             &f_section,
             p.text_primary,
             NSTextAlignment::Left,
@@ -4366,14 +4555,22 @@ fn draw_dashboard(
         let right_content_edge = layout
             .clear_alerts_btn
             .map_or(dc.x + dc.w - right_action_w - 12.0, |r| r.x - 6.0);
-        let stats_x = dc.x + 122.0;
+        let stats_x = dc.x + 22.0 + diag_title_w + 4.0;
         let stats_w = (right_content_edge - stats_x).max(0.0);
         if (model.frames > 0 || model.bytes > 0) && stats_w >= 48.0 {
-            let diag_stats = format!(
-                "{} 帧 · {}",
-                format_count(model.frames),
-                format_bytes(model.bytes)
-            );
+            let diag_stats = if lang.is_en() {
+                format!(
+                    "{} frames · {}",
+                    format_count(model.frames),
+                    format_bytes(model.bytes)
+                )
+            } else {
+                format!(
+                    "{} 帧 · {}",
+                    format_count(model.frames),
+                    format_bytes(model.bytes)
+                )
+            };
             draw_text(
                 &diag_stats,
                 RectF::new(stats_x, dc.y, stats_w, HEALTH_ERR_HEADER_HEIGHT),
@@ -4401,7 +4598,7 @@ fn draw_dashboard(
                 },
             );
             draw_text(
-                "清除",
+                crate::i18n::t(lang, "Clear", "清除"),
                 clear_rect,
                 &f_micro_med,
                 if clear_hover {
@@ -4415,7 +4612,7 @@ fn draw_dashboard(
         }
 
         draw_text(
-            "诊断 ›",
+            crate::i18n::t(lang, "Details ›", "诊断 ›"),
             RectF::new(
                 dc.x + dc.w - right_action_w - 10.0,
                 dc.y,
@@ -4431,22 +4628,22 @@ fn draw_dashboard(
         // Compact 4-pill KPI strip (28pt tall)
         let kpis = [
             (
-                "TCP 异常",
+                crate::i18n::t(lang, "TCP Errors", "TCP 异常"),
                 model.error_kpis.tcp_errors,
                 model.error_kpis.tcp_is_danger,
             ),
             (
-                "ICMP 错",
+                crate::i18n::t(lang, "ICMP Errors", "ICMP 错"),
                 model.error_kpis.icmp_errors,
                 model.error_kpis.icmp_is_danger,
             ),
             (
-                "DNS/TLS",
+                crate::i18n::t(lang, "DNS / TLS", "DNS/TLS"),
                 model.error_kpis.dns_tls_errors,
                 model.error_kpis.dns_tls_is_danger,
             ),
             (
-                "内核丢包",
+                crate::i18n::t(lang, "Kernel Drops", "内核丢包"),
                 model.error_kpis.kernel_dropped,
                 model.error_kpis.dropped_is_danger,
             ),
@@ -5902,5 +6099,19 @@ mod tests {
             ),
             None
         );
+
+        let en_idle = DashboardModel::from_recorder_with_telemetry_and_watches_localized(
+            crate::i18n::Language::En,
+            &without_pub,
+            empty_telemetry(),
+            Vec::new(),
+            now_ns,
+        );
+        assert_eq!(en_idle.status_title, "Standby");
+        assert_eq!(en_idle.quit_label, "Quit");
+        assert_eq!(en_idle.actions[0].label, "Workbench");
+        assert_eq!(en_idle.actions[1].label, "Last 1m");
+        assert_eq!(en_idle.actions[2].label, "Mark");
+        assert_eq!(en_idle.actions[3].label, "Start");
     }
 }

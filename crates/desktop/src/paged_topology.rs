@@ -11,6 +11,18 @@ const LIVE_REFRESH_MAX: Duration = Duration::from_millis(2000);
 const PAN_ZOOM_DEBOUNCE: Duration = Duration::from_millis(90);
 const STALE_NOTICE_DELAY: Duration = Duration::from_millis(200);
 const REORDER_INTERVAL: Duration = Duration::from_secs(2);
+const TRANSIENT_RETRY_DELAY: Duration = Duration::from_millis(80);
+
+fn is_transient_topology_error(error: &str) -> bool {
+    error.contains("视窗查询已取消")
+        || error.contains("query cancelled")
+        || error.contains("query canceled")
+        || error.contains("SQLite 9:")
+        || error.contains("SQLite 5:")
+        || error.contains("SQLite 6:")
+        || error.contains("database is locked")
+        || error.contains("database table is locked")
+}
 
 fn adaptive_refresh_interval(elapsed: Duration) -> Duration {
     crate::swr::adaptive_interval(LIVE_REFRESH, elapsed, 4, LIVE_REFRESH_MAX)
@@ -30,22 +42,27 @@ impl Key {
         self.generation == other.generation && self.source == other.source
     }
 
-    fn same_cards(&self, other: &Self) -> bool {
+    fn same_query_except_cards(&self, other: &Self) -> bool {
         self.same_canvas(other)
             && self.scope.local_section == other.scope.local_section
             && self.scope.filter == other.scope.filter
             && self.map.focus == other.map.focus
             && self.map.rank == other.map.rank
             && self.map.mode == other.map.mode
-            && self.map.cards == other.map.cards
             && self.map.search == other.map.search
             && self.map.page == other.map.page
     }
 
+    fn same_cards(&self, other: &Self) -> bool {
+        self.same_query_except_cards(other) && self.map.cards == other.map.cards
+    }
+
     fn is_pan_zoom_change(&self, other: &Self) -> bool {
-        self.same_cards(other)
+        self.same_query_except_cards(other)
             && self.map.through == other.map.through
-            && (self.map.interval != other.map.interval || self.map.edges_ns != other.map.edges_ns)
+            && (self.map.cards != other.map.cards
+                || self.map.interval != other.map.interval
+                || self.map.edges_ns != other.map.edges_ns)
     }
 
     fn compatible(&self, other: &Self) -> bool {
@@ -89,6 +106,7 @@ pub(super) struct State {
     marked_selected_ports: Option<std::collections::HashSet<u16>>,
     error: Option<String>,
     next_request: Option<Instant>,
+    retry_after: Option<Instant>,
     fetch_started: Option<Instant>,
     last_duration: Duration,
 }
@@ -99,6 +117,7 @@ impl State {
         self.debounce = None;
         self.fetch_started = None;
         self.next_request = None;
+        self.retry_after = None;
         self.worker.shutdown();
     }
 
@@ -155,6 +174,7 @@ impl State {
             self.error = None;
             self.last_reorder_at = None;
             self.next_request = None;
+            self.retry_after = None;
             self.fetch_started = None;
             self.last_duration = Duration::ZERO;
             self.debounce = None;
@@ -316,6 +336,24 @@ impl Analyzer {
         };
         // Query boundaries are half-open even when all frames have the same
         // timestamp. The snapshot additionally applies the exact replay cursor.
+        let mut cards = topology_ui::indexed::Layout::adaptive_for(canvas, &options).cards;
+        if self.timeline_tracks_memo.animating {
+            let held = self
+                .paged_map
+                .last
+                .as_ref()
+                .or_else(|| self.paged_map.running.as_ref().map(|job| &job.key))
+                .filter(|prior| {
+                    prior.generation == self.session_generation
+                        && prior.source == provider.source
+                        && prior.map.mode == self.paged_map.mode
+                        && prior.map.rank == options.rank
+                })
+                .map(|prior| prior.map.cards);
+            if let Some(held_cards) = held {
+                cards = held_cards;
+            }
+        }
         let map = View {
             interval: (start, end),
             edges_ns,
@@ -324,7 +362,7 @@ impl Analyzer {
                 .local_expression
                 .as_deref()
                 .cloned(),
-            cards: topology_ui::indexed::Layout::adaptive_for(canvas, &options).cards,
+            cards,
             rank: options.rank,
             mode: self.paged_map.mode,
             search: options.search,
@@ -382,12 +420,27 @@ impl Analyzer {
                     state.marked_selected_ports = None;
                     state.last_data_end_ns = Some(data_end_ns);
                     state.error = None;
+                    state.retry_after = None;
+                    state.next_request = live
+                        .then_some(completed_at + adaptive_refresh_interval(state.last_duration));
+                    state.last = Some(completed);
                 }
-                Err(error) => state.error = Some(error),
+                Err(error) => {
+                    if is_transient_topology_error(&error) {
+                        // Do not permanently cache a benign cancellation or SQLITE_BUSY error;
+                        // schedule a short retry while keeping the prior valid graph intact.
+                        state.retry_after = Some(completed_at + TRANSIENT_RETRY_DELAY);
+                        ctx.request_repaint_after(TRANSIENT_RETRY_DELAY);
+                    } else {
+                        state.error = Some(error);
+                        state.retry_after = None;
+                        state.next_request = live.then_some(
+                            completed_at + adaptive_refresh_interval(state.last_duration),
+                        );
+                        state.last = Some(completed);
+                    }
+                }
             }
-            state.next_request =
-                live.then_some(completed_at + adaptive_refresh_interval(state.last_duration));
-            state.last = Some(completed);
         }
         // Advancing the recording cannot change these exact node counts or
         // sparklines when all new timestamps are beyond BOTH queried spans.
@@ -413,10 +466,14 @@ impl Analyzer {
         } else if state.running.is_none() {
             let debouncing = state.update_pan_zoom_debounce(&key, live, now, ctx);
             if !debouncing {
-                let wait = state.next_request.filter(|&t| live && t > now);
+                let wait = state
+                    .retry_after
+                    .filter(|&t| t > now)
+                    .or_else(|| state.next_request.filter(|&t| live && t > now));
                 if let Some(due) = wait {
                     ctx.request_repaint_after(due - now);
                 } else {
+                    state.retry_after = None;
                     let spec = provider.local_paged_reader_spec(&key.scope)?;
                     let params = key.map.clone();
                     let ticket =
@@ -718,5 +775,46 @@ mod tests {
         state.graph.set_display_mode(Mode::Application);
         state.ensure_selected_ports(&ports_443);
         assert!(state.marked_selected_ports.is_none());
+    }
+
+    #[test]
+    fn cards_only_change_debounces_and_transient_errors_are_recognized() {
+        let ctx = egui::Context::default();
+        let original = key();
+        let mut state = State {
+            last: Some(original.clone()),
+            ..Default::default()
+        };
+        let mut resized = original.clone();
+        resized.map.cards = [5, 5];
+        assert!(original.is_pan_zoom_change(&resized));
+        let t0 = Instant::now();
+        assert!(state.update_pan_zoom_debounce(&resized, false, t0, &ctx));
+        assert!(state.update_pan_zoom_debounce(
+            &resized,
+            false,
+            t0 + Duration::from_millis(50),
+            &ctx
+        ));
+        assert!(!state.update_pan_zoom_debounce(
+            &resized,
+            false,
+            t0 + PAN_ZOOM_DEBOUNCE + Duration::from_millis(5),
+            &ctx
+        ));
+
+        for transient in [
+            "视窗查询已取消",
+            "query cancelled",
+            "SQLite 9: interrupted",
+            "SQLite 5: database is locked",
+            "SQLite 6: database table is locked",
+        ] {
+            assert!(
+                is_transient_topology_error(transient),
+                "expected transient: {transient}"
+            );
+        }
+        assert!(!is_transient_topology_error("SQLite 1: no such table"));
     }
 }

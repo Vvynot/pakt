@@ -6,7 +6,7 @@ use eframe::egui::{self, Context, Id, RichText, Ui};
 pub(crate) const CARD_RADIUS: f32 = 12.0;
 const OUTSET: i8 = 16;
 const TITLE_SIZE: f32 = 18.;
-const LABEL_WIDTH: f32 = 124.;
+const LABEL_WIDTH: f32 = 152.;
 
 /// Whisper-light Apple elevation shadow shared by desktop floating cards.
 pub(crate) fn card_shadow() -> egui::Shadow {

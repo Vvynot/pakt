@@ -10,7 +10,7 @@
 
 <br />
 
-**[▶ Try Live in Browser](https://vvynot.github.io/pakt/)** &nbsp;·&nbsp; **[⬇ Download v0.21.13](https://github.com/Vvynot/pakt/releases/latest)** &nbsp;·&nbsp; [Modular Fork Guide](docs/modular-fork-guide.md) &nbsp;·&nbsp; [Capture Permissions](docs/capture-permissions.md) &nbsp;·&nbsp; [Remote Agent](docs/remote-agent.md)
+**[▶ Try Live in Browser](https://vvynot.github.io/pakt/)** &nbsp;·&nbsp; **[⬇ Download v0.21.14](https://github.com/Vvynot/pakt/releases/latest)** &nbsp;·&nbsp; [Modular Fork Guide](docs/modular-fork-guide.md) &nbsp;·&nbsp; [Capture Permissions](docs/capture-permissions.md) &nbsp;·&nbsp; [Remote Agent](docs/remote-agent.md)
 
 <br />
 
@@ -91,14 +91,14 @@ Every network tool optimizes for a different workflow. Pakt focuses on high-fram
 Download prebuilt archives from **[GitHub Releases](https://github.com/Vvynot/pakt/releases)** and verify checksums against `SHA256SUMS.txt`, or inspect the checked-in synthetic fixtures immediately with zero elevated privileges.
 
 <details open>
-<summary><strong>macOS (Apple Silicon &amp; Intel)</strong> — <code>pakt-0.21.13-macos-arm64.zip</code></summary>
+<summary><strong>macOS (Apple Silicon &amp; Intel)</strong> — <code>pakt-0.21.14-macos-arm64.zip</code></summary>
 
 Includes `Pakt.app` (with native AppKit Menu Bar rate monitor & detail drawer), `pakt-cli`, and `pakt-agent`.
 
 ```bash
 # Verify archive integrity, unpack, and open the desktop workbench
 shasum -a 256 -c SHA256SUMS.txt --ignore-missing
-ditto -x -k pakt-0.21.13-macos-arm64.zip pakt-macos
+ditto -x -k pakt-0.21.14-macos-arm64.zip pakt-macos
 open pakt-macos/Pakt.app
 ```
 
@@ -107,29 +107,29 @@ Offline `.pcap`/`.pcapng` inspection requires no privileges. Live PKTAP / read-o
 </details>
 
 <details>
-<summary><strong>Windows (x64 Portable ZIP)</strong> — <code>pakt-0.21.13-windows-x64.zip</code></summary>
+<summary><strong>Windows (x64 Portable ZIP)</strong> — <code>pakt-0.21.14-windows-x64.zip</code></summary>
 
 Self-contained portable archive with `Pakt.exe`, `tools/pakt-cli.exe`, `tools/pakt-agent.exe`, statically bundled SQLite, native Win32 System Tray, and synthetic sample captures—**zero Npcap or WinPcap required**.
 
 ```powershell
-# Inspect available PktMon L2 & SIO_RCVALL capture interfaces
+# Inspect offline captures or list capture interfaces without elevation
 .\tools\pakt-cli.exe interfaces
 
-# Launch the portable desktop workbench (asInvoker manifest; elevate only for live capture)
+# Launch the portable desktop workbench (prompts UAC once so live capture works immediately)
 .\Pakt.exe
 ```
 
 </details>
 
 <details>
-<summary><strong>Linux (x86_64 Tarball)</strong> — <code>pakt-0.21.13-linux-x86_64.tar.gz</code></summary>
+<summary><strong>Linux (x86_64 Tarball)</strong> — <code>pakt-0.21.14-linux-x86_64.tar.gz</code></summary>
 
 Includes `pakt`, `tools/pakt-cli`, `tools/pakt-agent`, `.desktop` entry & icon, and synthetic sample captures. Uses `AF_PACKET TPACKET_V3` ring buffers without running the desktop UI as `root`.
 
 ```bash
 sha256sum -c SHA256SUMS.txt --ignore-missing
-tar -xzf pakt-0.21.13-linux-x86_64.tar.gz
-cd pakt-0.21.13-linux-x86_64
+tar -xzf pakt-0.21.14-linux-x86_64.tar.gz
+cd pakt-0.21.14-linux-x86_64
 
 # Optional: grant scoped capture capabilities instead of running as root
 sudo setcap cap_net_raw,cap_net_admin=eip ./tools/pakt-cli
@@ -246,7 +246,7 @@ Read the **[Modular Architecture & Forking Guide](docs/modular-fork-guide.md)** 
 ## Security & Capture Privileges
 
 - **Unprivileged offline analysis:** Opening `.pcap`/`.pcapng` traces, running CLI queries, or exporting time-range subsets never requires `sudo`, `root`, or Administrator privileges.
-- **Zero third-party drivers:** Live capture uses only signed OS capture interfaces (`authopen`/`tcpdump`, `PktMon`/`SIO_RCVALL` with an `asInvoker` manifest, or Linux `CAP_NET_RAW`).
+- **Zero third-party drivers:** Live capture uses only signed OS capture interfaces (`authopen`/`tcpdump`, Windows `PktMon`/`SIO_RCVALL` with release UAC elevation & UIPI drag-and-drop support, or Linux `CAP_NET_RAW`).
 - **Narrow OpenSSH transport:** Remote sessions invoke only a fixed `protocol-analyzer-agent bridge --state-dir <path>` command; all parameters travel inside length-bounded JSON-RPC frames with strict schema validation, never interpolated into shell strings.
 
 Read [`docs/capture-permissions.md`](docs/capture-permissions.md) for OS-specific privilege setup and [`SECURITY.md`](SECURITY.md) for the threat model and vulnerability disclosure policy.
@@ -270,7 +270,7 @@ If you reference or build upon Pakt in academic work, benchmarks, or derivative 
 @software{pakt_2026,
   author  = {Vvynot},
   title   = {Pakt: Native Packet, Timeline \& Topology Workbench in Rust},
-  version = {0.21.13},
+  version = {0.21.14},
   year    = {2026},
   url     = {https://github.com/Vvynot/pakt},
   license = {MIT OR Apache-2.0}

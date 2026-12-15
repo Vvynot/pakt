@@ -315,7 +315,7 @@ impl State {
     fn displayed(&self, view: View) -> Option<(&Key, &Page)> {
         self.previous
             .as_ref()
-            .filter(|(_, p)| p.view.tab == view.tab)
+            .filter(|(_, p)| p.view == view)
             .map(|(k, p)| (k, p))
             .or_else(|| {
                 self.key
@@ -404,7 +404,14 @@ impl Analyzer {
         if let Err(e) = result {
             ui.horizontal_wrapped(|ui| {
                 ui.colored_label(theme::MUTED, e);
-                if ui.add(theme::compact_button("重新读取")).clicked() {
+                if ui
+                    .add(theme::compact_button(crate::i18n::tr(
+                        ui.ctx(),
+                        "Retry",
+                        "重新读取",
+                    )))
+                    .clicked()
+                {
                     self.review.reset();
                     ctx.request_repaint()
                 }
@@ -644,5 +651,30 @@ mod tests {
         assert!(state.error_key.is_none());
         state.clear_stale_error(&k1);
         assert!(state.error.is_none());
+    }
+
+    #[test]
+    fn displayed_never_shows_previous_page_under_different_page_number() {
+        const S: i128 = 1_000_000_000;
+        let page0 = View {
+            tab: Tab::Flows,
+            page: 0,
+        };
+        let page1 = View {
+            tab: Tab::Flows,
+            page: 1,
+        };
+        let key = sample_key(0, 10 * S + 1, 100, 10_000_000_000, false);
+        let state = State {
+            previous: Some((key.clone(), complete_page(page0, 100))),
+            key: Some(key),
+            page: None,
+            ..State::default()
+        };
+        assert!(state.displayed(page0).is_some());
+        assert!(
+            state.displayed(page1).is_none(),
+            "stale page 0 rows must not display under page 1 while page 1 loads"
+        );
     }
 }

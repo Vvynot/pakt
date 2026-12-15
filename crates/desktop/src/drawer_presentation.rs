@@ -65,7 +65,11 @@ impl Presenter {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            "报文详情"
+            crate::i18n::t(
+                crate::theme::thread_language(),
+                "Packet Inspector",
+                "报文详情",
+            )
         }
     }
     pub fn native_animation(&self) -> bool {

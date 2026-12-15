@@ -9,7 +9,7 @@ pub(super) fn set_local_recording(ctx: &egui::Context, active: bool) {
 
 fn switch_width(ctx: &egui::Context) -> f32 {
     if crate::i18n::is_en(ctx) {
-        122.0
+        134.0
     } else {
         SWITCH_WIDTH
     }
@@ -62,11 +62,18 @@ struct DocumentMenu {
     hint: String,
     width: f32,
     unsaved: bool,
+    live_recording: bool,
     host: Option<Color32>,
 }
 
 impl DocumentMenu {
-    fn for_view(ctx: &egui::Context, source: &ViewedSource, unsaved: bool, width: f32) -> Self {
+    fn for_view(
+        ctx: &egui::Context,
+        source: &ViewedSource,
+        unsaved: bool,
+        live_recording: bool,
+        width: f32,
+    ) -> Self {
         let lang = crate::i18n::current(ctx);
         let (kind, title) = source.heading_localized(lang);
         let hint = match source {
@@ -97,6 +104,7 @@ impl DocumentMenu {
             hint,
             width,
             unsaved,
+            live_recording,
             host: None,
         }
     }
@@ -119,9 +127,24 @@ impl DocumentMenu {
         } else {
             theme::MUTED
         };
-        if menu.inner.is_some() || response.hovered() {
-            p.rect_filled(rect, f32::from(theme::controls::RADIUS), theme::SELECTION);
-        }
+        let highlighted = menu.inner.is_some() || response.hovered();
+        let pill_fill = if highlighted {
+            theme::SELECTION
+        } else {
+            theme::CANVAS
+        };
+        let pill_border = if highlighted {
+            theme::ACCENT
+        } else {
+            theme::HAIRLINE
+        };
+        p.rect(
+            rect,
+            f32::from(theme::controls::RADIUS),
+            pill_fill,
+            Stroke::new(1.0_f32, pill_border),
+            egui::StrokeKind::Inside,
+        );
         if response.has_focus() {
             theme::focus(&p, rect.shrink(0.5));
         }
@@ -130,6 +153,10 @@ impl DocumentMenu {
             let center = egui::pos2(rect.left() + 12., y);
             p.circle_filled(center, 7.0, theme::with_alpha(status, 28));
             p.circle_filled(center, 4.0, status);
+        } else if self.live_recording {
+            let center = egui::pos2(rect.left() + 12., y);
+            p.circle_filled(center, 6.8, theme::with_alpha(theme::ACTIVE, 36));
+            p.circle_filled(center, 3.6, theme::ACTIVE);
         } else {
             let origin = egui::pos2(rect.left() + 7.0, y - 7.0);
             let point = |x, y| origin + egui::vec2(x, y);
@@ -152,7 +179,7 @@ impl DocumentMenu {
                 p.line_segment([point(2.5, row), point(8.5, row)], stroke);
             }
             if self.unsaved {
-                p.circle_filled(point(11.0, 13.0), 4.0, theme::TOOLBAR);
+                p.circle_filled(point(11.0, 13.0), 4.0, pill_fill);
                 p.circle_filled(point(11.0, 13.0), 3.0, theme::ACCENT);
             }
         }
@@ -213,6 +240,8 @@ impl Analyzer {
         let accepts_file_shortcuts = self.pending.is_none()
             && self.pending_selection_export.is_none()
             && !self.show_settings
+            && !self.command_palette.open
+            && !self.show_custom_tracks
             && !self.remote.open
             && !ctx.wants_keyboard_input()
             && !ctx.data(|d| {
@@ -413,16 +442,16 @@ impl Analyzer {
                 let spacing = ui.spacing().item_spacing.x;
                 let capture_width = if self.remote.open {
                     // The remote action includes a compact interface selector.
-                    190.0 + spacing
+                    (if lang.is_en() { 244.0 } else { 190.0 }) + spacing
                 } else if capture_available {
-                    let picker = if !self.capture.phase().active() {
-                        112.0 + spacing
-                    } else {
-                        0.0
-                    };
                     theme::control_width(ui, crate::i18n::t(lang, "Start Capture", "正在处理…"))
+                        .max(
+                            theme::control_width(
+                                ui,
+                                crate::i18n::t(lang, "Stop Capture", "停止采集"),
+                            ) + 13.0,
+                        )
                         + spacing
-                        + picker
                 } else {
                     0.0
                 };
@@ -433,6 +462,13 @@ impl Analyzer {
                     - theme::control_width(ui, settings_label)
                     - 5.0 * spacing;
                 let width = available.clamp(64.0, 560.0);
+                let local_recording = if !self.remote.open {
+                    let active = self.capture.phase() == platform::CapturePhase::Capturing;
+                    set_local_recording(ctx, active);
+                    active
+                } else {
+                    false
+                };
                 let document = if self.remote.open {
                     self.remote.sync_active_target_os();
                     let (title, status) = self.remote.header_title(ctx);
@@ -446,10 +482,17 @@ impl Analyzer {
                         ),
                         width,
                         unsaved: false,
+                        live_recording: false,
                         host: Some(status),
                     }
                 } else {
-                    DocumentMenu::for_view(ctx, &self.viewed_source, self.unsaved, width)
+                    DocumentMenu::for_view(
+                        ctx,
+                        &self.viewed_source,
+                        self.unsaved,
+                        local_recording,
+                        width,
+                    )
                 };
                 let mut manage_hosts = false;
                 ui.horizontal(|ui| {
@@ -461,6 +504,8 @@ impl Analyzer {
                             && self.pending.is_none()
                             && self.pending_selection_export.is_none()
                             && !self.show_settings
+                            && !self.command_palette.open
+                            && !self.show_custom_tracks
                             && !ctx.wants_keyboard_input()
                             && !ctx.data(|d| {
                                 d.get_temp::<bool>(egui::Id::new("structured-filter-popup-open"))
@@ -548,7 +593,27 @@ impl Analyzer {
                         self.document_actions(ui, ctx, can_change, indexed_workbench, document);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if theme::header_action(ui, settings_label, self.show_settings).clicked() {
+                        let settings_resp = ui
+                            .scope(|ui| {
+                                let widgets = &mut ui.visuals_mut().widgets;
+                                widgets.inactive.weak_bg_fill = theme::CANVAS;
+                                widgets.inactive.bg_fill = theme::CANVAS;
+                                widgets.inactive.bg_stroke = Stroke::new(1.0_f32, theme::HAIRLINE);
+                                widgets.hovered.weak_bg_fill = theme::ROLL_OVER;
+                                widgets.hovered.bg_fill = theme::ROLL_OVER;
+                                widgets.hovered.bg_stroke =
+                                    Stroke::new(1.0_f32, theme::with_alpha(theme::ACCENT, 140));
+                                ui.add(
+                                    theme::control_button(settings_label)
+                                        .selected(self.show_settings),
+                                )
+                            })
+                            .inner
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if settings_resp.has_focus() {
+                            theme::focus(ui.painter(), settings_resp.rect);
+                        }
+                        if settings_resp.clicked() {
                             self.show_settings = true;
                         }
                         let background = if self.remote.open {

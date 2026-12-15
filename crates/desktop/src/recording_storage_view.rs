@@ -1209,179 +1209,184 @@ pub(super) fn show_confirmations(
     let mut intent = None;
     if let Some(reviewed) = pending_release {
         let width = (ctx.screen_rect().width() - 64.0).clamp(220.0, 380.0);
-        crate::theme::surfaces::window(
-            ctx,
-            crate::i18n::t(lang, "Confirm Release", "确认释放录制空间"),
-        )
-        .id(egui::Id::new("recording-release-confirmation"))
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.set_width(width);
-            let record = reviewed.record();
-            crate::theme::surfaces::grouped_card(ui, None, |ui| {
-                let closed = crate::capture_clock::format_local(
-                    Some(i128::from(record.closed_unix_seconds) * 1_000_000_000),
-                    0,
-                    true,
-                )
-                .unwrap_or_else(|| {
-                    crate::i18n::t(lang, "Local time unavailable", "本地时间不可用").into()
+        let modal =
+            crate::theme::surfaces::modal(ctx, "recording-release-confirmation").show(ctx, |ui| {
+                crate::theme::surfaces::dialog_header(
+                    ui,
+                    width,
+                    crate::i18n::t(lang, "Confirm Release", "确认释放录制空间"),
+                );
+                let record = reviewed.record();
+                crate::theme::surfaces::grouped_card(ui, None, |ui| {
+                    let closed = crate::capture_clock::format_local(
+                        Some(i128::from(record.closed_unix_seconds) * 1_000_000_000),
+                        0,
+                        true,
+                    )
+                    .unwrap_or_else(|| {
+                        crate::i18n::t(lang, "Local time unavailable", "本地时间不可用").into()
+                    });
+                    let title = if lang.is_en() {
+                        format!("Release recording closed at {closed}.")
+                    } else {
+                        format!("将释放于 {closed} 关闭的录制。")
+                    };
+                    ui.label(egui::RichText::new(title).color(crate::theme::INK).strong());
+                    let details = if lang.is_en() {
+                        format!(
+                            "Size: {} bytes ({} frames). Only this completed recording is affected.",
+                            record.bytes, record.frames
+                        )
+                    } else {
+                        format!(
+                            "记录大小：{} 字节（{} 帧）。此操作只针对这一条已完成录制。",
+                            record.bytes, record.frames
+                        )
+                    };
+                    ui.label(
+                        egui::RichText::new(details)
+                            .size(crate::theme::CAPTION_TEXT_SIZE)
+                            .color(crate::theme::MUTED),
+                    );
                 });
-                let title = if lang.is_en() {
-                    format!("Release recording closed at {closed}.")
-                } else {
-                    format!("将释放于 {closed} 关闭的录制。")
-                };
-                ui.label(egui::RichText::new(title).color(crate::theme::INK).strong());
-                let details = if lang.is_en() {
-                    format!(
-                        "Size: {} bytes ({} frames). Only this completed recording is affected.",
-                        record.bytes, record.frames
-                    )
-                } else {
-                    format!(
-                        "记录大小：{} 字节（{} 帧）。此操作只针对这一条已完成录制。",
-                        record.bytes, record.frames
-                    )
-                };
-                ui.label(
-                    egui::RichText::new(details)
-                        .size(crate::theme::CAPTION_TEXT_SIZE)
-                        .color(crate::theme::MUTED),
-                );
-            });
-            ui.add_space(4.0);
-            callout_frame(
-                crate::theme::ERROR_SURFACE,
-                crate::theme::with_alpha(crate::theme::ERROR, 64),
-            )
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width().max(1.0));
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(crate::i18n::t(
-                            lang,
-                            "Released recordings cannot be restored inside the app. Confirm you want to remove this record.",
-                            "释放后不能从应用内恢复。请确认这是要移除的记录。",
-                        ))
-                        .size(crate::theme::CAPTION_TEXT_SIZE)
-                        .color(crate::theme::ERROR),
-                    )
-                    .wrap(),
-                );
-            });
-            crate::theme::surfaces::actions(ui, |ui| {
-                if ui
-                    .add(crate::theme::control_button(crate::i18n::t(
-                        lang, "Cancel", "取消",
-                    )))
-                    .clicked()
-                {
-                    intent = Some(RecordingStorageIntent::CancelRelease);
-                }
-                if crate::theme::prominent_action(
-                    ui,
-                    crate::i18n::t(lang, "Release Recording", "确认释放这条录制"),
-                    !capture_busy && !release_busy,
-                    crate::theme::ERROR,
+                ui.add_space(4.0);
+                callout_frame(
+                    crate::theme::ERROR_SURFACE,
+                    crate::theme::with_alpha(crate::theme::ERROR, 64),
                 )
-                .clicked()
-                {
-                    intent = Some(RecordingStorageIntent::ConfirmRelease);
-                }
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().max(1.0));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(crate::i18n::t(
+                                lang,
+                                "Released recordings cannot be restored inside the app. Confirm you want to remove this record.",
+                                "释放后不能从应用内恢复。请确认这是要移除的记录。",
+                            ))
+                            .size(crate::theme::CAPTION_TEXT_SIZE)
+                            .color(crate::theme::ERROR),
+                        )
+                        .wrap(),
+                    );
+                });
+                crate::theme::surfaces::actions(ui, |ui| {
+                    if ui
+                        .add(crate::theme::control_button(crate::i18n::t(
+                            lang, "Cancel", "取消",
+                        )))
+                        .clicked()
+                        || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                    {
+                        intent = Some(RecordingStorageIntent::CancelRelease);
+                    }
+                    if crate::theme::prominent_action(
+                        ui,
+                        crate::i18n::t(lang, "Release Recording", "确认释放这条录制"),
+                        !capture_busy && !release_busy,
+                        crate::theme::ERROR,
+                    )
+                    .clicked()
+                    {
+                        intent = Some(RecordingStorageIntent::ConfirmRelease);
+                    }
+                });
             });
-        });
-    }
-    if draft.automatic_confirmation_pending {
+        if intent.is_none() && modal.should_close() {
+            intent = Some(RecordingStorageIntent::CancelRelease);
+        }
+    } else if draft.automatic_confirmation_pending {
         let width = (ctx.screen_rect().width() - 64.0).clamp(220.0, 380.0);
-        crate::theme::surfaces::window(
-            ctx,
-            crate::i18n::t(lang, "Confirm Auto-Cleanup", "确认启用自动清理"),
-        )
-        .id(egui::Id::new("recording-auto-confirmation"))
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.set_width(width);
-            crate::theme::surfaces::grouped_card(ui, None, |ui| {
-                ui.label(
-                    egui::RichText::new(crate::i18n::t(
-                        lang,
-                        "After each future local recording seals, completed records will be checked against:",
-                        "之后每次本机录制成功封存时，会按下列规则检查已完成记录：",
-                    ))
-                    .color(crate::theme::INK)
-                    .strong(),
-                );
-                if draft.retain_days_enabled {
-                    let line = if lang.is_en() {
-                        format!("Retention: {} days", draft.retain_days_text.trim())
-                    } else {
-                        format!("保留天数：{} 天", draft.retain_days_text.trim())
-                    };
-                    ui.label(line);
-                }
-                if draft.max_bytes_enabled {
-                    let line = if lang.is_en() {
-                        format!("Max size: {} GB", draft.max_gb_text.trim())
-                    } else {
-                        format!("最大占用：{} GB", draft.max_gb_text.trim())
-                    };
-                    ui.label(line);
-                }
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(crate::i18n::t(
-                            lang,
-                            "Only recognized, unkept completed records are pruned; kept or active records are skipped.",
-                            "只处理可识别且未保留的已完成记录；持有中、变化中的记录会跳过，每次处理有数量上限。",
-                        ))
-                        .size(crate::theme::CAPTION_TEXT_SIZE)
-                        .color(crate::theme::MUTED),
-                    )
-                    .wrap(),
-                );
-            });
-            ui.add_space(4.0);
-            callout_frame(
-                crate::theme::CANVAS.lerp_to_gamma(crate::theme::ALERT, 0.10),
-                crate::theme::with_alpha(crate::theme::ALERT, 64),
-            )
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width().max(1.0));
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(crate::i18n::t(
-                            lang,
-                            "Eligible older recordings will be deleted after future captures finish. The current recording is unaffected.",
-                            "这会在后续录制结束后实际释放符合规则的旧记录。当前录制不受影响。",
-                        ))
-                        .size(crate::theme::CAPTION_TEXT_SIZE)
-                        .color(crate::theme::ALERT),
-                    )
-                    .wrap(),
-                );
-            });
-            crate::theme::surfaces::actions(ui, |ui| {
-                if ui
-                    .add(crate::theme::control_button(crate::i18n::t(
-                        lang, "Cancel", "取消",
-                    )))
-                    .clicked()
-                {
-                    intent = Some(RecordingStorageIntent::CancelAutomaticRetention);
-                }
-                if crate::theme::prominent_action(
+        let modal =
+            crate::theme::surfaces::modal(ctx, "recording-auto-confirmation").show(ctx, |ui| {
+                crate::theme::surfaces::dialog_header(
                     ui,
-                    crate::i18n::t(lang, "Confirm & Apply", "确认并应用"),
-                    !capture_busy && !release_busy,
-                    crate::theme::ACCENT,
+                    width,
+                    crate::i18n::t(lang, "Confirm Auto-Cleanup", "确认启用自动清理"),
+                );
+                crate::theme::surfaces::grouped_card(ui, None, |ui| {
+                    ui.label(
+                        egui::RichText::new(crate::i18n::t(
+                            lang,
+                            "After each future local recording seals, completed records will be checked against:",
+                            "之后每次本机录制成功封存时，会按下列规则检查已完成记录：",
+                        ))
+                        .color(crate::theme::INK)
+                        .strong(),
+                    );
+                    if draft.retain_days_enabled {
+                        let line = if lang.is_en() {
+                            format!("Retention: {} days", draft.retain_days_text.trim())
+                        } else {
+                            format!("保留天数：{} 天", draft.retain_days_text.trim())
+                        };
+                        ui.label(line);
+                    }
+                    if draft.max_bytes_enabled {
+                        let line = if lang.is_en() {
+                            format!("Max size: {} GB", draft.max_gb_text.trim())
+                        } else {
+                            format!("最大占用：{} GB", draft.max_gb_text.trim())
+                        };
+                        ui.label(line);
+                    }
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(crate::i18n::t(
+                                lang,
+                                "Only recognized, unkept completed records are pruned; kept or active records are skipped.",
+                                "只处理可识别且未保留的已完成记录；持有中、变化中的记录会跳过，每次处理有数量上限。",
+                            ))
+                            .size(crate::theme::CAPTION_TEXT_SIZE)
+                            .color(crate::theme::MUTED),
+                        )
+                        .wrap(),
+                    );
+                });
+                ui.add_space(4.0);
+                callout_frame(
+                    crate::theme::CANVAS.lerp_to_gamma(crate::theme::ALERT, 0.10),
+                    crate::theme::with_alpha(crate::theme::ALERT, 64),
                 )
-                .clicked()
-                {
-                    intent = Some(RecordingStorageIntent::ConfirmAutomaticRetention);
-                }
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width().max(1.0));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(crate::i18n::t(
+                                lang,
+                                "Eligible older recordings will be deleted after future captures finish. The current recording is unaffected.",
+                                "这会在后续录制结束后实际释放符合规则的旧记录。当前录制不受影响。",
+                            ))
+                            .size(crate::theme::CAPTION_TEXT_SIZE)
+                            .color(crate::theme::ALERT),
+                        )
+                        .wrap(),
+                    );
+                });
+                crate::theme::surfaces::actions(ui, |ui| {
+                    if ui
+                        .add(crate::theme::control_button(crate::i18n::t(
+                            lang, "Cancel", "取消",
+                        )))
+                        .clicked()
+                        || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+                    {
+                        intent = Some(RecordingStorageIntent::CancelAutomaticRetention);
+                    }
+                    if crate::theme::prominent_action(
+                        ui,
+                        crate::i18n::t(lang, "Confirm & Apply", "确认并应用"),
+                        !capture_busy && !release_busy,
+                        crate::theme::ACCENT,
+                    )
+                    .clicked()
+                    {
+                        intent = Some(RecordingStorageIntent::ConfirmAutomaticRetention);
+                    }
+                });
             });
-        });
+        if intent.is_none() && modal.should_close() {
+            intent = Some(RecordingStorageIntent::CancelAutomaticRetention);
+        }
     }
     intent
 }
@@ -1841,6 +1846,19 @@ mod tests {
         assert!(matches!(
             confirm_intent,
             Some(RecordingStorageIntent::ConfirmAutomaticRetention)
+        ));
+
+        // Pressing Escape cancels the auto-cleanup confirmation modal cleanly.
+        let (_, esc_intent) = draw_confirm(vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(matches!(
+            esc_intent,
+            Some(RecordingStorageIntent::CancelAutomaticRetention)
         ));
     }
 }

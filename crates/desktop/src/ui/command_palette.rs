@@ -985,7 +985,7 @@ pub(super) fn show_with_time_range(
                         for (index, entry) in entries.iter().enumerate() {
                             let enabled = state.open && entry.command.is_some();
                             let is_selected = enabled && index == state.selected;
-                            let (_, row_rect) = ui.allocate_space(Vec2::new(card_width, 42.0));
+                            let (_, row_rect) = ui.allocate_space(Vec2::new(card_width, 46.0));
                             let row_resp = ui.interact(
                                 row_rect,
                                 row_id(index),
@@ -1076,11 +1076,11 @@ pub(super) fn show_with_time_range(
 
                             let text_left = row_rect.left() + 20.0;
                             let title_rect = Rect::from_min_max(
-                                Pos2::new(text_left, row_rect.top() + 5.0),
-                                Pos2::new(right_edge, row_rect.top() + 23.0),
+                                Pos2::new(text_left, row_rect.top() + 4.0),
+                                Pos2::new(right_edge, row_rect.top() + 24.0),
                             );
                             let sub_rect = Rect::from_min_max(
-                                Pos2::new(text_left, row_rect.top() + 22.0),
+                                Pos2::new(text_left, row_rect.top() + 24.0),
                                 Pos2::new(right_edge, row_rect.bottom() - 4.0),
                             );
                             theme::line(

@@ -36,7 +36,7 @@ use std::{
 pub const VERSION: u64 = 1;
 pub const MAX_REQUEST: usize = 8192;
 pub const MAX_RESPONSE: usize = 4 * 1024 * 1024;
-const MAX_BRIDGES: usize = 4;
+const MAX_BRIDGES: usize = 16;
 const CONNECTION_IDLE: Duration = Duration::from_secs(60);
 const READ_POLL_SLICE: Duration = Duration::from_millis(250);
 const SHUTDOWN_DRAIN: Duration = Duration::from_secs(2);
@@ -161,14 +161,19 @@ fn serve(
         Err(error) if error.kind() == io::ErrorKind::NotFound => (),
         Err(error) => return Err(error.into()),
     }
-    let listener = UnixListener::bind(&path)?;
+    let agent = Arc::new(Agent::open(state_dir, limits, capture_interfaces)?);
+    // Create the socket with mode 0600 atomically so concurrent bridges never
+    // observe a transient 0700 mode before `set_permissions` runs.
+    unsafe { libc::umask(0o177) };
+    let bound = UnixListener::bind(&path);
+    unsafe { libc::umask(0o077) };
+    let listener = bound?;
     let _socket = SocketPath(path.clone());
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     if unsafe { libc::listen(listener.as_raw_fd(), MAX_BRIDGES as i32) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
     listener.set_nonblocking(true)?;
-    let agent = Arc::new(Agent::open(state_dir, limits, capture_interfaces)?);
     unsafe {
         libc::signal(
             libc::SIGTERM,

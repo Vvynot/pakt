@@ -36,6 +36,59 @@ pub(crate) fn prominent_action(
     response
 }
 
+/// Soft rose stop/cancel action inspired by `workbench-light.svg`.
+/// Keeps exact `CONTROL_HEIGHT` and paints a crisp leading square stop glyph.
+pub(crate) fn soft_danger_action(
+    ui: &mut egui::Ui,
+    label: impl Into<String>,
+    enabled: bool,
+    stop_glyph: bool,
+) -> egui::Response {
+    let ink = Color32::from_rgb(208, 42, 58);
+    let text_color = if enabled {
+        ink
+    } else {
+        super::with_alpha(ink, 140)
+    };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &label.into(),
+        if stop_glyph { 12.5 } else { 0.0 },
+        egui::TextFormat::simple(
+            egui::FontId::proportional(super::CONTROL_TEXT_SIZE),
+            text_color,
+        ),
+    );
+    let response = ui
+        .scope(|ui| {
+            let widgets = &mut ui.visuals_mut().widgets;
+            let border_rest = Color32::from_rgb(244, 184, 190);
+            let fill_hover = Color32::from_rgb(253, 224, 227);
+            let fill_active = Color32::from_rgb(250, 205, 210);
+            widgets.inactive.weak_bg_fill = super::ERROR_SURFACE;
+            widgets.inactive.bg_fill = super::ERROR_SURFACE;
+            widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border_rest);
+            widgets.hovered.weak_bg_fill = fill_hover;
+            widgets.hovered.bg_fill = fill_hover;
+            widgets.hovered.bg_stroke = Stroke::new(1.0_f32, super::ERROR);
+            widgets.active.weak_bg_fill = fill_active;
+            widgets.active.bg_fill = fill_active;
+            widgets.active.bg_stroke = Stroke::new(1.0_f32, super::ERROR);
+            ui.add_enabled(enabled, Size::Regular.button(job))
+        })
+        .inner;
+    if stop_glyph {
+        let glyph_center = response.rect.left_center()
+            + egui::vec2(ui.spacing().button_padding.x + 3.25, 0.0);
+        let glyph_rect = egui::Rect::from_center_size(glyph_center, egui::vec2(6.5, 6.5));
+        ui.painter().rect_filled(glyph_rect, 1.5, text_color);
+    }
+    if response.has_focus() {
+        focus(ui.painter(), response.rect);
+    }
+    response
+}
+
 pub(crate) fn header_action(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
     let response = ui
         .scope(|ui| {

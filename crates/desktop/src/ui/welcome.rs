@@ -114,7 +114,7 @@ impl Analyzer {
         let content_height = if busy {
             156.
         } else if capture {
-            274.
+            316.
         } else if remote {
             232.
         } else {

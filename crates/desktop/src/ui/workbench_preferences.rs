@@ -14,6 +14,9 @@ use std::{
 const SCHEMA_V1: &str = "protocol-analyzer-workbench-v1";
 const SCHEMA_V2: &str = "protocol-analyzer-workbench-v2";
 const SCHEMA: &str = "protocol-analyzer-workbench-v3";
+#[cfg(target_os = "windows")]
+pub const DEFAULT_INTERFACE_SCALE: u16 = 100;
+#[cfg(not(target_os = "windows"))]
 pub const DEFAULT_INTERFACE_SCALE: u16 = 110;
 pub const DEFAULT_RIGHT_PANE_RATIO_MILLI: u16 = 382;
 pub const MIN_RIGHT_PANE_RATIO_MILLI: u16 = 200;
@@ -626,7 +629,7 @@ mod tests {
     fn appearance_migrates_v1_and_rejects_invalid_values() {
         let old = br#"{"schema":"protocol-analyzer-workbench-v1","auto_apps":true,"auto_processes":false,"right_page":"packets","rules":[]}"#;
         let mut prefs = decode(old).unwrap();
-        assert_eq!(prefs.interface_scale, 110);
+        assert_eq!(prefs.interface_scale, DEFAULT_INTERFACE_SCALE);
         assert!(!prefs.auto_processes);
         prefs.interface_scale = 130;
         assert_eq!(decode(&encode(&prefs).unwrap()).unwrap(), prefs);

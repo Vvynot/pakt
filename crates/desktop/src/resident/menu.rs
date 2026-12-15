@@ -255,9 +255,11 @@ struct Controls {
     item: Retained<NSStatusItem>,
     popover: PopoverHost,
     quick_menu: Retained<NSMenu>,
+    quick_open: Retained<NSMenuItem>,
     quick_start: Retained<NSMenuItem>,
     quick_mark: Retained<NSMenuItem>,
     quick_stop: Retained<NSMenuItem>,
+    quick_copy: Retained<NSMenuItem>,
     quick_clear_alerts: Retained<NSMenuItem>,
     quick_reset_peak: Retained<NSMenuItem>,
     quick_style: Retained<NSMenuItem>,
@@ -266,6 +268,7 @@ struct Controls {
     last_style_length: Option<f64>,
     last_tooltip: Option<String>,
     last_render_key: Option<StatusRenderKey>,
+    last_lang: crate::i18n::Language,
 }
 #[cfg(feature = "qa-resident")]
 #[path = "rehearsal.rs"]
@@ -344,6 +347,8 @@ fn compact_rate(bps: u64) -> String {
 
 #[derive(Deserialize)]
 struct SavedMenuBarPreferences {
+    #[serde(default)]
+    language: crate::i18n::Language,
     #[serde(default = "default_true")]
     show_menu_bar: bool,
     #[serde(default = "default_true")]
@@ -381,6 +386,28 @@ fn parse_saved_menu_bar_preferences(bytes: &[u8]) -> (bool, MenuBarStyle) {
     }
 }
 
+fn parse_saved_language(bytes: &[u8]) -> crate::i18n::Language {
+    serde_json::from_slice::<SavedMenuBarPreferences>(bytes)
+        .map_or(crate::i18n::Language::En, |prefs| prefs.language)
+}
+
+pub(super) fn load_saved_language() -> crate::i18n::Language {
+    #[cfg(test)]
+    {
+        crate::i18n::Language::ZhCn
+    }
+    #[cfg(not(test))]
+    {
+        let Some(path) = display_preferences_path() else {
+            return crate::i18n::Language::En;
+        };
+        let Ok(bytes) = std::fs::read(path) else {
+            return crate::i18n::Language::En;
+        };
+        parse_saved_language(&bytes)
+    }
+}
+
 fn load_saved_menu_bar_preferences() -> (bool, MenuBarStyle) {
     let Some(path) = display_preferences_path() else {
         return (true, MenuBarStyle::TotalRate);
@@ -408,11 +435,11 @@ fn status_bar_target_length(style: MenuBarStyle) -> f64 {
     }
 }
 
-fn style_label(style: MenuBarStyle) -> &'static str {
+fn style_label(lang: crate::i18n::Language, style: MenuBarStyle) -> &'static str {
     match style {
-        MenuBarStyle::TotalRate => "单行速率",
-        MenuBarStyle::DualRate => "双行速率",
-        MenuBarStyle::IconOnly => "仅图标",
+        MenuBarStyle::TotalRate => crate::i18n::t(lang, "Single-Line Rate", "单行速率"),
+        MenuBarStyle::DualRate => crate::i18n::t(lang, "Dual-Line Rate", "双行速率"),
+        MenuBarStyle::IconOnly => crate::i18n::t(lang, "Icon Only", "仅图标"),
     }
 }
 
@@ -424,18 +451,33 @@ fn next_style(style: MenuBarStyle) -> MenuBarStyle {
     }
 }
 
-fn status_tooltip(phase: Phase, interface: &str) -> String {
-    match phase {
-        Phase::Live => {
-            if interface.is_empty() {
-                "协议分析器 · 正在监控".to_owned()
-            } else {
-                format!("协议分析器 · 正在监控 {interface}")
+fn status_tooltip(lang: crate::i18n::Language, phase: Phase, interface: &str) -> String {
+    if lang.is_en() {
+        match phase {
+            Phase::Live => {
+                if interface.is_empty() {
+                    "Pakt · Live Capture".to_owned()
+                } else {
+                    format!("Pakt · Live Capture ({interface})")
+                }
             }
+            Phase::Request => "Pakt · Waiting for Authorization".to_owned(),
+            Phase::Stopping | Phase::Saving => "Pakt · Stopping Capture".to_owned(),
+            Phase::Idle => "Pakt · Standby".to_owned(),
         }
-        Phase::Request => "协议分析器 · 等待系统授权".to_owned(),
-        Phase::Stopping | Phase::Saving => "协议分析器 · 正在停止监控".to_owned(),
-        Phase::Idle => "协议分析器 · 监控待机".to_owned(),
+    } else {
+        match phase {
+            Phase::Live => {
+                if interface.is_empty() {
+                    "协议分析器 · 正在监控".to_owned()
+                } else {
+                    format!("协议分析器 · 正在监控 {interface}")
+                }
+            }
+            Phase::Request => "协议分析器 · 等待系统授权".to_owned(),
+            Phase::Stopping | Phase::Saving => "协议分析器 · 正在停止监控".to_owned(),
+            Phase::Idle => "协议分析器 · 监控待机".to_owned(),
+        }
     }
 }
 
@@ -677,9 +719,46 @@ fn copy_text_to_clipboard(text: &str) -> bool {
     wrote && ok
 }
 
-fn sync_quick_menu_controls(w: &Controls, r: &Recorder) {
+fn sync_quick_menu_controls(w: &Controls, r: &Recorder, lang: crate::i18n::Language) {
     let idle = r.state.phase == Phase::Idle;
     let live = r.state.phase == Phase::Live;
+    w.quick_open.setTitle(&NSString::from_str(crate::i18n::t(
+        lang,
+        "Open Workbench",
+        "打开工作台",
+    )));
+    w.quick_start.setTitle(&NSString::from_str(crate::i18n::t(
+        lang,
+        "Start Capture",
+        "开始监控",
+    )));
+    w.quick_mark.setTitle(&NSString::from_str(crate::i18n::t(
+        lang,
+        "Add Bookmark",
+        "标记此刻",
+    )));
+    w.quick_stop.setTitle(&NSString::from_str(crate::i18n::t(
+        lang,
+        "Stop Capture",
+        "停止监控",
+    )));
+    w.quick_copy.setTitle(&NSString::from_str(crate::i18n::t(
+        lang,
+        "Copy Capture Summary",
+        "复制监控摘要",
+    )));
+    w.quick_clear_alerts
+        .setTitle(&NSString::from_str(crate::i18n::t(
+            lang,
+            "Clear Alerts",
+            "清除报警提示",
+        )));
+    w.quick_reset_peak
+        .setTitle(&NSString::from_str(crate::i18n::t(
+            lang,
+            "Reset Peak",
+            "重置 60 秒峰值",
+        )));
     w.quick_start.setHidden(!idle);
     w.quick_start.setEnabled(idle);
     w.quick_mark.setHidden(!live);
@@ -703,15 +782,17 @@ fn sync_quick_menu_controls(w: &Controls, r: &Recorder) {
                 .any(|b| b.down_bps > 0 || b.up_bps > 0 || b.other_bps > 0)
     };
     w.quick_reset_peak.setEnabled(has_peak);
-    w.quick_style.setTitle(&NSString::from_str(&format!(
-        "切换状态栏样式（当前：{}）",
-        style_label(r.style)
-    )));
+    let style_title = if lang.is_en() {
+        format!("Menu Bar Style (Current: {})", style_label(lang, r.style))
+    } else {
+        format!("切换状态栏样式（当前：{}）", style_label(lang, r.style))
+    };
+    w.quick_style.setTitle(&NSString::from_str(&style_title));
     w.quick_quit.setTitle(&NSString::from_str(
         if r.quit_when_closed {
-            "强制立即退出"
+            crate::i18n::t(lang, "Force Quit Now", "强制立即退出")
         } else {
-            "退出协议分析器"
+            crate::i18n::t(lang, "Quit Pakt", "退出协议分析器")
         },
     ));
 }
@@ -807,7 +888,12 @@ impl Shell {
             match Window::launch(&[]) {
                 Ok(w) => self.window = Some(w),
                 Err(e) => {
-                    self.service.state.warn = Some(format!("工作台未打开。{e}"));
+                    let lang = load_saved_language();
+                    self.service.state.warn = Some(if lang.is_en() {
+                        format!("Could not open workbench: {e}")
+                    } else {
+                        format!("工作台未打开。{e}")
+                    });
                     return;
                 }
             }
@@ -1005,7 +1091,7 @@ impl Shell {
 
     fn sync_quick_menu(&self) {
         if let Some(w) = self.widgets.as_ref() {
-            sync_quick_menu_controls(w, &self.service);
+            sync_quick_menu_controls(w, &self.service, load_saved_language());
         }
     }
 
@@ -1117,6 +1203,11 @@ impl Shell {
             }
         };
 
+        let lang = load_saved_language();
+        let lang_dirty = w.last_lang != lang;
+        if lang_dirty {
+            w.last_lang = lang;
+        }
         let mut length_dirty = false;
         let mut render_dirty = false;
 
@@ -1130,7 +1221,7 @@ impl Shell {
                 w.last_style_length = Some(target_length);
             }
 
-            let tooltip = status_tooltip(s.phase, &s.interface);
+            let tooltip = status_tooltip(lang, s.phase, &s.interface);
             if w.last_tooltip.as_deref() != Some(tooltip.as_str()) {
                 button.setToolTip(Some(&NSString::from_str(&tooltip)));
                 w.last_tooltip = Some(tooltip.clone());
@@ -1160,22 +1251,22 @@ impl Shell {
                     button.setImage(None);
                     button.setImagePosition(NSCellImagePosition::NoImage);
                     button.setTitle(&NSString::from_str(if r.busy() {
-                        "● PA"
+                        crate::i18n::t(lang, "● Pakt", "● PA")
                     } else {
-                        "PA"
+                        crate::i18n::t(lang, "Pakt", "PA")
                     }));
                 }
                 w.last_render_key = Some(render_key);
             }
         }
 
-        let dirty = visibility_dirty || length_dirty || render_dirty;
+        let dirty = visibility_dirty || length_dirty || render_dirty || lang_dirty;
         let popover_shown = w.popover.is_shown();
         if !popover_shown && !self.menu_open && !dirty {
             return;
         }
         if self.menu_open || dirty {
-            sync_quick_menu_controls(w, r);
+            sync_quick_menu_controls(w, r, lang);
         }
         if popover_shown {
             let model = DashboardModel::from_recorder(r);
@@ -1493,6 +1584,7 @@ pub(super) fn run(args: Vec<OsString>) -> io::Result<()> {
         let this = Delegate::alloc(mtm).set_ivars(RefCell::new(Box::new(Shell::default())));
         msg_send![super(this), init]
     };
+    let initial_lang = load_saved_language();
     let (initial_visible, initial_style) = load_saved_menu_bar_preferences();
     let initial_length = status_bar_target_length(initial_style);
     let bar = NSStatusBar::systemStatusBar();
@@ -1502,7 +1594,11 @@ pub(super) fn run(args: Vec<OsString>) -> io::Result<()> {
     item.setVisible(initial_visible);
     let Some(button) = item.button(mtm) else {
         bar.removeStatusItem(&item);
-        return Err(io::Error::other("菜单栏图标不可用"));
+        return Err(io::Error::other(crate::i18n::t(
+            initial_lang,
+            "Menu bar icon unavailable",
+            "菜单栏图标不可用",
+        )));
     };
     button.sendActionOn(NSEventMask::LeftMouseUp | NSEventMask::RightMouseUp);
     // SAFETY: delegate remains retained for the duration of run().
@@ -1526,27 +1622,59 @@ pub(super) fn run(args: Vec<OsString>) -> io::Result<()> {
         quick_menu.addItem(&entry);
         entry
     };
-    let _open = add("打开工作台", ACTION_WORKBENCH);
-    let quick_start = add("开始监控", ACTION_START_MONITOR);
-    let quick_mark = add("标记此刻", ACTION_MARK);
+    let quick_open = add(
+        crate::i18n::t(initial_lang, "Open Workbench", "打开工作台"),
+        ACTION_WORKBENCH,
+    );
+    let quick_start = add(
+        crate::i18n::t(initial_lang, "Start Capture", "开始监控"),
+        ACTION_START_MONITOR,
+    );
+    let quick_mark = add(
+        crate::i18n::t(initial_lang, "Add Bookmark", "标记此刻"),
+        ACTION_MARK,
+    );
     quick_mark.setHidden(true);
     quick_mark.setEnabled(false);
-    let quick_stop = add("停止监控", ACTION_STOP_OR_SAVE);
+    let quick_stop = add(
+        crate::i18n::t(initial_lang, "Stop Capture", "停止监控"),
+        ACTION_STOP_OR_SAVE,
+    );
     quick_stop.setHidden(true);
     quick_stop.setEnabled(false);
     quick_menu.addItem(&NSMenuItem::separatorItem(mtm));
-    let _quick_copy = add("复制监控摘要", ACTION_COPY_SUMMARY);
-    let quick_clear_alerts = add("清除报警提示", ACTION_CLEAR_ALERTS);
+    let quick_copy = add(
+        crate::i18n::t(initial_lang, "Copy Capture Summary", "复制监控摘要"),
+        ACTION_COPY_SUMMARY,
+    );
+    let quick_clear_alerts = add(
+        crate::i18n::t(initial_lang, "Clear Alerts", "清除报警提示"),
+        ACTION_CLEAR_ALERTS,
+    );
     quick_clear_alerts.setEnabled(false);
-    let quick_reset_peak = add("重置 60 秒峰值", ACTION_RESET_PEAK);
+    let quick_reset_peak = add(
+        crate::i18n::t(initial_lang, "Reset Peak", "重置 60 秒峰值"),
+        ACTION_RESET_PEAK,
+    );
     quick_reset_peak.setEnabled(false);
     quick_menu.addItem(&NSMenuItem::separatorItem(mtm));
-    let quick_style = add(
-        &format!("切换状态栏样式（当前：{}）", style_label(initial_style)),
-        ACTION_CYCLE_STYLE,
-    );
+    let initial_style_title = if initial_lang.is_en() {
+        format!(
+            "Menu Bar Style (Current: {})",
+            style_label(initial_lang, initial_style)
+        )
+    } else {
+        format!(
+            "切换状态栏样式（当前：{}）",
+            style_label(initial_lang, initial_style)
+        )
+    };
+    let quick_style = add(&initial_style_title, ACTION_CYCLE_STYLE);
     quick_menu.addItem(&NSMenuItem::separatorItem(mtm));
-    let quick_quit = add("退出协议分析器", ACTION_QUIT);
+    let quick_quit = add(
+        crate::i18n::t(initial_lang, "Quit Pakt", "退出协议分析器"),
+        ACTION_QUIT,
+    );
     quick_menu.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
 
     let popover = PopoverHost::new(mtm, ProtocolObject::from_ref(&*delegate));
@@ -1560,9 +1688,11 @@ pub(super) fn run(args: Vec<OsString>) -> io::Result<()> {
             item,
             popover,
             quick_menu: quick_menu.clone(),
+            quick_open,
             quick_start,
             quick_mark,
             quick_stop,
+            quick_copy,
             quick_clear_alerts,
             quick_reset_peak,
             quick_style,
@@ -1571,6 +1701,7 @@ pub(super) fn run(args: Vec<OsString>) -> io::Result<()> {
             last_style_length: Some(initial_length),
             last_tooltip: None,
             last_render_key: None,
+            last_lang: initial_lang,
         });
         #[cfg(feature = "qa-resident")]
         {
@@ -1712,6 +1843,27 @@ mod tests {
                 br#"{"show_menu_bar":true,"menu_bar_style":"icon_only","show_speed":false}"#
             ),
             (true, MenuBarStyle::IconOnly)
+        );
+        assert_eq!(parse_saved_language(b""), crate::i18n::Language::En);
+        assert_eq!(
+            parse_saved_language(br#"{"language":"zh-cn"}"#),
+            crate::i18n::Language::ZhCn
+        );
+        assert_eq!(
+            parse_saved_language(br#"{"language":"en"}"#),
+            crate::i18n::Language::En
+        );
+        assert_eq!(
+            status_tooltip(crate::i18n::Language::En, Phase::Live, "en0"),
+            "Pakt · Live Capture (en0)"
+        );
+        assert_eq!(
+            status_tooltip(crate::i18n::Language::En, Phase::Idle, ""),
+            "Pakt · Standby"
+        );
+        assert_eq!(
+            status_tooltip(crate::i18n::Language::ZhCn, Phase::Idle, ""),
+            "协议分析器 · 监控待机"
         );
     }
 

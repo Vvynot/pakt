@@ -52,7 +52,7 @@ def default_version() -> str:
             m = re.match(r'^version\s*=\s*"([^"]+)"', stripped)
             if m:
                 return m.group(1)
-    return "0.21.13"
+    return "0.21.14"
 
 
 def build_readme(version: str) -> str:

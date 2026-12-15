@@ -1,8 +1,12 @@
 1 ICON "ProtocolAnalyzer.ico"
+#ifdef PAKT_REQUIRE_ADMIN
 1 24 "ProtocolAnalyzer.manifest"
+#else
+1 24 "ProtocolAnalyzer.dev.manifest"
+#endif
 1 VERSIONINFO
-FILEVERSION 0,21,13,133
-PRODUCTVERSION 0,21,13,133
+FILEVERSION 0,21,14,134
+PRODUCTVERSION 0,21,14,134
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -14,11 +18,11 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "FileDescription", "Pakt — Native Packet & Topology Workbench\0"
-            VALUE "FileVersion", "0.21.13.133\0"
+            VALUE "FileVersion", "0.21.14.134\0"
             VALUE "InternalName", "protocol-analyzer-desktop\0"
             VALUE "OriginalFilename", "Pakt.exe\0"
             VALUE "ProductName", "Pakt\0"
-            VALUE "ProductVersion", "0.21.13\0"
+            VALUE "ProductVersion", "0.21.14\0"
         END
     END
     BLOCK "VarFileInfo"

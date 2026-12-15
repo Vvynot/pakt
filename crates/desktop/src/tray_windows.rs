@@ -31,7 +31,6 @@ pub(crate) struct TrayLifecycle {
     pub(crate) force_quit: bool,
     pub(crate) hidden_to_tray: bool,
     pub(crate) close_dispatched: bool,
-    pub(crate) remote_modal_seen: bool,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -58,7 +57,6 @@ impl TrayLifecycle {
         self.quit_requested = false;
         self.force_quit = false;
         self.close_dispatched = false;
-        self.remote_modal_seen = false;
     }
 
     /// Evaluate how a window close request should be handled when the tray is active.
@@ -983,12 +981,10 @@ mod tests {
         );
 
         // Cancelling the confirmation dialog resets quit state cleanly.
-        tray.remote_modal_seen = true;
         tray.cancel_quit();
         assert!(!tray.quit_requested);
         assert!(!tray.force_quit);
         assert!(!tray.close_dispatched);
-        assert!(!tray.remote_modal_seen);
         assert_eq!(
             tray.on_close_requested(true, false, false, true),
             TrayCloseDecision::HideToTray

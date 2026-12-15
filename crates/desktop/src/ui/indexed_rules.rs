@@ -83,7 +83,7 @@ fn section_label(lang: crate::i18n::Language, section: Section) -> &'static str 
         Section::Protocol => crate::i18n::t(lang, "Protocol", "协议"),
         Section::Addresses => crate::i18n::t(lang, "Address", "地址"),
         Section::Ports => crate::i18n::t(lang, "Port", "端口"),
-        Section::Processes => crate::i18n::t(lang, "App", "应用"),
+        Section::Processes => crate::i18n::t(lang, "Application", "应用"),
         Section::Length => crate::i18n::t(lang, "Length", "帧长"),
         Section::Direction => crate::i18n::t(lang, "Direction", "方向"),
     }
@@ -165,7 +165,8 @@ pub(super) fn contents(ui: &mut Ui, state: &mut State, model: &Model, actions: &
                             .size(theme::CAPTION_TEXT_SIZE)
                             .color(theme::INK),
                     )
-                    .width(102.)
+                    .width(124.)
+                    .truncate()
                     .show_ui(ui, |ui| {
                         theme::controls::compact_row(ui);
                         for (i, key) in keys.iter().enumerate() {
@@ -349,6 +350,7 @@ struct CandidateItem {
 
 impl CandidateItem {
     fn new(
+        lang: crate::i18n::Language,
         id: String,
         label: String,
         frames: u64,
@@ -358,7 +360,11 @@ impl CandidateItem {
         let frames_text = theme::grouped_u64(frames);
         let bytes_text = theme::byte_count(bytes);
         let metrics_with_bytes = format!("{frames_text} · {bytes_text}");
-        let tooltip = format!("{label}\n{frames_text} 帧 · {bytes_text}");
+        let tooltip = if lang.is_en() {
+            format!("{label}\n{frames_text} frames · {bytes_text}")
+        } else {
+            format!("{label}\n{frames_text} 帧 · {bytes_text}")
+        };
         Self {
             id,
             label,
@@ -374,6 +380,7 @@ impl CandidateItem {
 #[derive(Clone, PartialEq, Eq)]
 struct CandidateCacheKey {
     section: Section,
+    language: crate::i18n::Language,
     field_index: usize,
     exclude: bool,
     analytics_fingerprint: u64,
@@ -638,12 +645,14 @@ fn show_cached_candidates(
     actions: &mut Vec<Action>,
     build: impl FnOnce(&str) -> Vec<CandidateItem>,
 ) {
+    let lang = crate::i18n::current(ui.ctx());
     let cache_id = candidate_cache_id(ui, section);
     let existing = ui.ctx().data(|d| d.get_temp::<CachedCandidates>(cache_id));
     let mut dirty = false;
     let mut cached = match existing {
         Some(entry)
             if entry.key.section == section
+                && entry.key.language == lang
                 && entry.key.field_index == draft.field
                 && entry.key.exclude == draft.exclude
                 && entry.key.analytics_fingerprint == analytics_fp
@@ -659,6 +668,7 @@ fn show_cached_candidates(
             CachedCandidates {
                 key: CandidateCacheKey {
                     section,
+                    language: lang,
                     field_index: draft.field,
                     exclude: draft.exclude,
                     analytics_fingerprint: analytics_fp,
@@ -731,6 +741,7 @@ fn address_candidates(
                     let condition =
                         packet_filter_ui::quick_condition(field, &row.address, exclude).ok()?;
                     Some(CandidateItem::new(
+                        lang,
                         format!("addr:{field_index}:{}", row.address),
                         row.address.clone(),
                         row.frames,
@@ -799,6 +810,7 @@ fn process_candidates(ui: &mut Ui, model: &Model, draft: &mut Draft, actions: &m
                 rows.into_iter()
                     .map(|(name, frames, bytes)| {
                         CandidateItem::new(
+                            lang,
                             format!("proc:{name}"),
                             name.to_owned(),
                             frames,
@@ -851,6 +863,7 @@ fn process_candidates(ui: &mut Ui, model: &Model, draft: &mut Draft, actions: &m
                             None => format!("PID {pid}"),
                         };
                         CandidateItem::new(
+                            lang,
                             format!("pid:{pid}"),
                             label,
                             frames,
@@ -912,6 +925,7 @@ fn port_candidates(
                         .map(|row| {
                             let label = port_candidate_label(row.port);
                             CandidateItem::new(
+                                lang,
                                 format!("port:{field_index}:{}", row.port),
                                 label,
                                 row.frames,
@@ -1171,7 +1185,7 @@ fn candidate_row(
     tooltip: &str,
 ) -> bool {
     let width = ui.available_width().max(0.0);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 31.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
     if ui.is_rect_visible(rect) {
         let radius = 8.0_f32;
         let (fill, border) = if selected {
@@ -1191,7 +1205,7 @@ fn candidate_row(
             rect.min + egui::vec2(8.0, 2.0),
             egui::pos2(
                 (rect.right() - value_width - 4.0).max(rect.left() + 8.0),
-                rect.top() + 19.0,
+                rect.top() + 22.0,
             ),
         );
         theme::line(
@@ -1258,6 +1272,7 @@ fn candidate_row(
 }
 
 fn protocol_options(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
+    let lang = crate::i18n::current(ui.ctx());
     let rows = model
         .fields
         .get(&Field::Protocol)
@@ -1266,9 +1281,13 @@ fn protocol_options(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
         muted_notice(
             ui,
             if model.pending {
-                "正在统计…"
+                crate::i18n::t(lang, "Counting…", "正在统计…")
             } else {
-                "该时段未见匹配报文"
+                crate::i18n::t(
+                    lang,
+                    "No matching packets in this range",
+                    "该时段未见匹配报文",
+                )
             },
         );
         return;

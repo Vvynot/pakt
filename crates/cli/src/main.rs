@@ -7,234 +7,239 @@ use std::{
     io::{self, Write},
     process,
 };
-const USAGE: &str = "Usage: protocol-analyzer-cli interfaces | analyze <capture> | inspect <capture> [--mac <m>] [--src-mac <m>] [--dst-mac <m>] [--ip <ip>] [--src-ip <ip>] [--dst-ip <ip>] [--protocol <p>] | attribution <capture> | query <capture> <start-ns> <end-ns> [section | --section <section>] [--mac <m>] [--src-mac <m>] [--dst-mac <m>] [--ip <ip>] [--src-ip <ip>] [--dst-ip <ip>] [--protocol <p>] | export-original <capture> <destination> | export-range <capture> <start-ns> <end-ns> <destination> [--section <section>] | capture <interface> <seconds> <output.pcap>";
+const USAGE: &str = "Usage: pakt-cli interfaces | analyze <capture> | inspect <capture> [--mac <m>] [--src-mac <m>] [--dst-mac <m>] [--ip <ip>] [--src-ip <ip>] [--dst-ip <ip>] [--protocol <p>] | attribution <capture> | query <capture> <start-ns> <end-ns> [section | --section <section>] [--mac <m>] [--src-mac <m>] [--dst-mac <m>] [--ip <ip>] [--src-ip <ip>] [--dst-ip <ip>] [--protocol <p>] | export-original <capture> <destination> | export-range <capture> <start-ns> <end-ns> <destination> [--section <section>] | capture <interface> <seconds> <output.pcap>";
 fn run(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args().collect();
     run_args(out, &args)
 }
 fn run_args(out: &mut impl Write, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    if args.len() == 2 && args[1] == "interfaces" {
-        #[cfg(target_os = "linux")]
-        {
-            for i in protocol_analyzer_core::linux::list_interfaces()? {
-                writeln!(
-                    out,
-                    "{}\ttype={}\tstate={}\t{}",
-                    i.name,
-                    i.hardware_type.map_or("unknown".into(), |v| v.to_string()),
-                    i.state.unwrap_or("unknown".into()),
-                    if i.supported {
-                        "supported"
-                    } else {
-                        "unsupported"
-                    }
-                )?;
-            }
-            return Ok(());
-        }
-        #[cfg(target_os = "windows")]
-        {
-            use protocol_analyzer_core::windows::WindowsBackendKind;
-            for i in protocol_analyzer_core::windows::list_interfaces()? {
-                let backend = match i.backend {
-                    WindowsBackendKind::RawSocket => "raw-sio-rcvall",
-                    WindowsBackendKind::Pktmon => "pktmon-l2",
-                };
-                let mac = i.mac.as_deref().unwrap_or("-");
-                writeln!(
-                    out,
-                    "{}\tbackend={}\tmac={}\t{}",
-                    i.id, backend, mac, i.name
-                )?;
-            }
-            return Ok(());
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        {
-            return Err("interface listing is only implemented for Linux and Windows".into());
-        }
-    }
-    if args.len() < 3 {
+    if args.len() < 2 {
         return Err(USAGE.into());
     }
-    if args[1] == "capture" {
-        if args.len() != 5 {
-            return Err(USAGE.into());
+    match args[1].as_str() {
+        "-h" | "--help" if args.len() == 2 => {
+            writeln!(out, "{USAGE}")?;
+            return Ok(());
         }
-        #[cfg(target_os = "linux")]
-        {
-            let seconds = args[3].parse::<u64>().map_err(|e| e.to_string())?;
-            let (path, mut sidecar) = reserve_metadata(std::path::Path::new(&args[4]))?;
-            let result =
-                protocol_analyzer_core::linux::capture_to_pcap(&args[2], seconds, &args[4])
+        "interfaces" if args.len() == 2 => {
+            #[cfg(target_os = "linux")]
+            {
+                for i in protocol_analyzer_core::linux::list_interfaces()? {
+                    writeln!(
+                        out,
+                        "{}\ttype={}\tstate={}\t{}",
+                        i.name,
+                        i.hardware_type.map_or("unknown".into(), |v| v.to_string()),
+                        i.state.unwrap_or("unknown".into()),
+                        if i.supported {
+                            "supported"
+                        } else {
+                            "unsupported"
+                        }
+                    )?;
+                }
+                return Ok(());
+            }
+            #[cfg(target_os = "windows")]
+            {
+                use protocol_analyzer_core::windows::WindowsBackendKind;
+                for i in protocol_analyzer_core::windows::list_interfaces()? {
+                    let backend = match i.backend {
+                        WindowsBackendKind::RawSocket => "raw-sio-rcvall",
+                        WindowsBackendKind::Pktmon => "pktmon-l2",
+                    };
+                    let mac = i.mac.as_deref().unwrap_or("-");
+                    writeln!(
+                        out,
+                        "{}\tbackend={}\tmac={}\t{}",
+                        i.id, backend, mac, i.name
+                    )?;
+                }
+                return Ok(());
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+            {
+                return Err("interface listing is only implemented for Linux and Windows".into());
+            }
+        }
+        "capture" if args.len() == 5 => {
+            #[cfg(target_os = "linux")]
+            {
+                let seconds = args[3].parse::<u64>().map_err(|e| e.to_string())?;
+                if seconds == 0 || seconds > 3600 {
+                    return Err("capture duration must be 1..=3600 seconds".into());
+                }
+                let (path, mut sidecar) = reserve_metadata(std::path::Path::new(&args[4]))?;
+                let result =
+                    protocol_analyzer_core::linux::capture_to_pcap(&args[2], seconds, &args[4])
+                        .map_err(|e| {
+                            format!(
+                                "{e}; {} is an incomplete reservation, not capture provenance",
+                                path.display()
+                            )
+                        })?;
+                let metadata=format!("backend=linux-af-packet\ninterface={:?}\nlinktype=1\nsnaplen=65535\ntimestamp=kernel-so-timestampns-realtime\npackets={}\ntruncated={}\nkernel_dropped={:?}\nfiltered=unknown\ndirection=not-recorded\nstop=duration-complete\nstate=complete\n",args[2],result.packets,result.truncated,result.dropped);
+                sidecar
+                    .write_all(metadata.as_bytes())
+                    .and_then(|_| sidecar.flush())
                     .map_err(|e| {
+                        format!(
+                            "capture saved to {}; metadata {} is incomplete: {e}",
+                            args[4],
+                            path.display()
+                        )
+                    })?;
+                writeln!(
+                    out,
+                    "captured={} kernel_dropped={:?} truncated={} metadata={}",
+                    result.packets,
+                    result.dropped,
+                    result.truncated,
+                    path.display()
+                )?;
+                return Ok(());
+            }
+            #[cfg(target_os = "windows")]
+            {
+                use protocol_analyzer_core::{
+                    windows::{
+                        windows_parse::{parse_windows_interface_id, WindowsInterfaceId},
+                        WindowsLiveCapture,
+                    },
+                    Knowledge, StopReason,
+                };
+                use std::time::{Duration, Instant};
+
+                let seconds = args[3].parse::<u64>().map_err(|e| e.to_string())?;
+                if seconds == 0 || seconds > 3600 {
+                    return Err("capture duration must be 1..=3600 seconds".into());
+                }
+                let target = parse_windows_interface_id(&args[2])?;
+                let (path, mut sidecar) = reserve_metadata(std::path::Path::new(&args[4]))?;
+                let (backend_tag,linktype,retention_note)=match target {
+                    WindowsInterfaceId::Raw(_)=>("windows-raw-sio-rcvall",101u32,None),
+                    WindowsInterfaceId::Pktmon(_)=>("windows-pktmon-live",1u32,Some("Independent adapter stream, maximum 9000 captured bytes per packet. Other link types excluded.")),
+                };
+                let cap=WindowsLiveCapture::start_interface(target,"",false).map_err(|e|
+                    format!("{e}; {} is an incomplete reservation, not capture provenance",path.display()))?;
+                let source=cap.source();
+                let (observations,terminal)=drive_windows_raw_capture(
+                    Duration::from_secs(seconds),Duration::from_secs(2),|n|cap.drain(n),
+                    ||cap.state(),||cap.stop(),std::thread::sleep,Instant::now,
+                );
+                let stats=cap.stats();
+                let queue_dropped=stats.queue_dropped;
+                let stop_reason = match &terminal {
+                    WindowsCaptureOutcome::Complete => StopReason::Completed,
+                    WindowsCaptureOutcome::Failed(reason) => StopReason::Failed(reason.clone()),
+                    WindowsCaptureOutcome::StopTimeout => {
+                        StopReason::Failed("capture worker did not stop within timeout".into())
+                    }
+                };
+                let mut session = Capture::from_observations(
+                    observations,
+                    source,
+                    stop_reason,
+                    Knowledge::Unknown,
+                    Knowledge::Unknown,
+                )?;
+                session.quality.application_dropped = Knowledge::Known(queue_dropped);
+                let retained_output = if !session.packets.is_empty() {
+                    session.export_live_pcapng(&args[4]).map_err(|e| {
                         format!(
                             "{e}; {} is an incomplete reservation, not capture provenance",
                             path.display()
                         )
                     })?;
-            let metadata=format!("backend=linux-af-packet\ninterface={:?}\nlinktype=1\nsnaplen=65535\ntimestamp=kernel-so-timestampns-realtime\npackets={}\ntruncated={}\nkernel_dropped={:?}\nfiltered=unknown\ndirection=not-recorded\nstop=duration-complete\nstate=complete\n",args[2],result.packets,result.truncated,result.dropped);
-            sidecar
-                .write_all(metadata.as_bytes())
-                .and_then(|_| sidecar.flush())
-                .map_err(|e| {
-                    format!(
-                        "capture saved to {}; metadata {} is incomplete: {e}",
-                        args[4],
-                        path.display()
-                    )
-                })?;
-            writeln!(
-                out,
-                "captured={} kernel_dropped={:?} truncated={} metadata={}",
-                result.packets,
-                result.dropped,
-                result.truncated,
-                path.display()
-            )?;
+                    true
+                } else {
+                    false
+                };
+                let metadata = format_windows_capture_metadata(
+                    backend_tag,
+                    &args[2],
+                    linktype,
+                    session.packets.len(),
+                    session.quality.truncated,
+                    queue_dropped,
+                    retention_note,
+                    &terminal,
+                    retained_output,
+                );
+                sidecar
+                    .write_all(metadata.as_bytes())
+                    .and_then(|_| sidecar.flush())
+                    .map_err(|e| {
+                        format!(
+                            "capture saved to {}; metadata {} is incomplete: {e}",
+                            args[4],
+                            path.display()
+                        )
+                    })?;
+                match terminal {
+                    WindowsCaptureOutcome::Complete => {
+                        writeln!(
+                            out,
+                            "captured={} queue_dropped={} truncated={} metadata={}",
+                            session.packets.len(),
+                            queue_dropped,
+                            session.quality.truncated,
+                            path.display()
+                        )?;
+                        return Ok(());
+                    }
+                    WindowsCaptureOutcome::Failed(reason) => {
+                        let suffix = if retained_output {
+                            format!(
+                                "partial capture ({} packets) retained at {}",
+                                session.packets.len(),
+                                args[4]
+                            )
+                        } else {
+                            "no packets captured".into()
+                        };
+                        return Err(format!(
+                            "capture failed: {reason}; {suffix}; metadata={}",
+                            path.display()
+                        )
+                        .into());
+                    }
+                    WindowsCaptureOutcome::StopTimeout => {
+                        let suffix = if retained_output {
+                            format!(
+                                "partial capture ({} packets) retained at {}",
+                                session.packets.len(),
+                                args[4]
+                            )
+                        } else {
+                            "no packets captured".into()
+                        };
+                        return Err(format!(
+                            "capture worker did not stop within timeout; {suffix}; metadata={}",
+                            path.display()
+                        )
+                        .into());
+                    }
+                }
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+            {
+                return Err("live capture backend is only implemented for Linux and Windows".into());
+            }
+        }
+        "analyze" if args.len() == 3 => return analysis::analyze(out, &args[2]),
+        "export-original" if args.len() == 4 => {
+            original_stream::export(&args[2], &args[3])?;
+            writeln!(out, "exported original capture")?;
             return Ok(());
         }
-        #[cfg(target_os = "windows")]
-        {
-            use protocol_analyzer_core::{
-                windows::{
-                    windows_parse::{parse_windows_interface_id,WindowsInterfaceId},
-                    WindowsLiveCapture,
-                },
-                Knowledge, StopReason,
-            };
-            use std::time::{Duration, Instant};
-
-            let seconds = args[3].parse::<u64>().map_err(|e| e.to_string())?;
-            if seconds == 0 || seconds > 3600 {
-                return Err("capture duration must be 1..=3600 seconds".into());
-            }
-            let target = parse_windows_interface_id(&args[2])?;
-            let (path, mut sidecar) = reserve_metadata(std::path::Path::new(&args[4]))?;
-            let (backend_tag,linktype,retention_note)=match target {
-                WindowsInterfaceId::Raw(_)=>("windows-raw-sio-rcvall",101u32,None),
-                WindowsInterfaceId::Pktmon(_)=>("windows-pktmon-live",1u32,Some("Independent adapter stream, maximum 9000 captured bytes per packet. Other link types excluded.")),
-            };
-            let cap=WindowsLiveCapture::start_interface(target,"",false).map_err(|e|
-                format!("{e}; {} is an incomplete reservation, not capture provenance",path.display()))?;
-            let source=cap.source();
-            let (observations,terminal)=drive_windows_raw_capture(
-                Duration::from_secs(seconds),Duration::from_secs(2),|n|cap.drain(n),
-                ||cap.state(),||cap.stop(),std::thread::sleep,Instant::now,
-            );
-            let stats=cap.stats();
-            let queue_dropped=stats.queue_dropped;
-            let stop_reason = match &terminal {
-                WindowsCaptureOutcome::Complete => StopReason::Completed,
-                WindowsCaptureOutcome::Failed(reason) => StopReason::Failed(reason.clone()),
-                WindowsCaptureOutcome::StopTimeout => {
-                    StopReason::Failed("capture worker did not stop within timeout".into())
-                }
-            };
-            let mut session = Capture::from_observations(
-                observations,
-                source,
-                stop_reason,
-                Knowledge::Unknown,
-                Knowledge::Unknown,
-            )?;
-            session.quality.application_dropped = Knowledge::Known(queue_dropped);
-            let retained_output = if !session.packets.is_empty() {
-                session.export_live_pcapng(&args[4]).map_err(|e| {
-                    format!(
-                        "{e}; {} is an incomplete reservation, not capture provenance",
-                        path.display()
-                    )
-                })?;
-                true
-            } else {
-                false
-            };
-            let metadata = format_windows_capture_metadata(
-                backend_tag,
-                &args[2],
-                linktype,
-                session.packets.len(),
-                session.quality.truncated,
-                queue_dropped,
-                retention_note,
-                &terminal,
-                retained_output,
-            );
-            sidecar
-                .write_all(metadata.as_bytes())
-                .and_then(|_| sidecar.flush())
-                .map_err(|e| {
-                    format!(
-                        "capture saved to {}; metadata {} is incomplete: {e}",
-                        args[4],
-                        path.display()
-                    )
-                })?;
-            match terminal {
-                WindowsCaptureOutcome::Complete => {
-                    writeln!(
-                        out,
-                        "captured={} queue_dropped={} truncated={} metadata={}",
-                        session.packets.len(),
-                        queue_dropped,
-                        session.quality.truncated,
-                        path.display()
-                    )?;
-                    return Ok(());
-                }
-                WindowsCaptureOutcome::Failed(reason) => {
-                    let suffix = if retained_output {
-                        format!(
-                            "partial capture ({} packets) retained at {}",
-                            session.packets.len(),
-                            args[4]
-                        )
-                    } else {
-                        "no packets captured".into()
-                    };
-                    return Err(format!(
-                        "capture failed: {reason}; {suffix}; metadata={}",
-                        path.display()
-                    )
-                    .into());
-                }
-                WindowsCaptureOutcome::StopTimeout => {
-                    let suffix = if retained_output {
-                        format!(
-                            "partial capture ({} packets) retained at {}",
-                            session.packets.len(),
-                            args[4]
-                        )
-                    } else {
-                        "no packets captured".into()
-                    };
-                    return Err(format!(
-                        "capture worker did not stop within timeout; {suffix}; metadata={}",
-                        path.display()
-                    )
-                    .into());
-                }
-            }
+        "attribution" if args.len() == 3 => {
+            let cap = Capture::open(&args[2])?;
+            print_attribution(out, &cap)?;
         }
-        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-        {
-            return Err("live capture backend is only implemented for Linux and Windows".into());
-        }
-    }
-    if args[1] == "analyze" && args.len() == 3 {
-        return analysis::analyze(out, &args[2]);
-    }
-    if args[1] == "export-original" && args.len() == 4 {
-        original_stream::export(&args[2], &args[3])?;
-        writeln!(out, "exported original capture")?;
-        return Ok(());
-    }
-    let cap = Capture::open(&args[2])?;
-    match args[1].as_str() {
-        "attribution" if args.len() == 3 => print_attribution(out, &cap)?,
-        "inspect" => {
+        "inspect" if args.len() >= 3 => {
             let (filter, _) = parse_filter_flags(&args[3..], false)?;
+            let cap = Capture::open(&args[2])?;
             writeln!(
                 out,
                 "format={} packets={} truncated={} dropped={:?} filtered={:?}",
@@ -277,6 +282,7 @@ fn run_args(out: &mut impl Write, args: &[String]) -> Result<(), Box<dyn std::er
                 (Some(s), None) | (None, Some(s)) => Some(s),
                 (None, None) => None,
             };
+            let cap = Capture::open(&args[2])?;
             let ids = select_time_range(&cap, a, b, section)?;
             for i in ids {
                 let p = &cap.packets[i];
@@ -301,6 +307,7 @@ fn run_args(out: &mut impl Write, args: &[String]) -> Result<(), Box<dyn std::er
             } else {
                 None
             };
+            let cap = Capture::open(&args[2])?;
             export_range(out, &cap, a, b, section, &args[5])?;
         }
         _ => return Err(USAGE.into()),
@@ -316,6 +323,13 @@ fn parse_filter_flags(
     let mut i = 0;
     while i < args.len() {
         let flag = args[i].as_str();
+        let known = matches!(
+            flag,
+            "--mac" | "--src-mac" | "--dst-mac" | "--ip" | "--src-ip" | "--dst-ip" | "--protocol"
+        ) || (allow_section && flag == "--section");
+        if !known {
+            return Err(USAGE.into());
+        }
         let value = args
             .get(i + 1)
             .ok_or_else(|| format!("missing value for {flag}"))?;
@@ -327,13 +341,13 @@ fn parse_filter_flags(
             "--src-ip" => filter.src_ip = Some(PacketAddressFilter::normalize_ip(value)?),
             "--dst-ip" => filter.dst_ip = Some(PacketAddressFilter::normalize_ip(value)?),
             "--protocol" => filter.protocol = Some(PacketAddressFilter::normalize_protocol(value)?),
-            "--section" if allow_section => {
+            "--section" => {
                 if section.is_some() {
                     return Err("duplicate --section flag".into());
                 }
                 section = Some(value.parse().map_err(|_| "invalid section")?);
             }
-            _ => return Err(USAGE.into()),
+            _ => unreachable!(),
         }
         i += 2;
     }
@@ -958,6 +972,40 @@ mod tests {
             "{ok_receipt}"
         );
         assert!(ok_receipt.contains("state=complete\n"), "{ok_receipt}");
+    }
+
+    #[test]
+    fn help_and_argument_validation_fail_cleanly_before_opening_capture() {
+        let make = |items: &[&str]| items.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+
+        for flag in ["-h", "--help"] {
+            let mut out = Vec::new();
+            run_args(&mut out, &make(&["pakt-cli", flag])).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.starts_with("Usage: pakt-cli "), "{text}");
+        }
+
+        // Unknown subcommands and bad arg counts print USAGE before attempting Capture::open.
+        for bad in [
+            &["pakt-cli"][..],
+            &["pakt-cli", "bogus", "/nonexistent/file.pcap"][..],
+            &["pakt-cli", "analyze", "/nonexistent/file.pcap", "extra"][..],
+            &["pakt-cli", "attribution", "/nonexistent/file.pcap", "extra"][..],
+            &["pakt-cli", "export-original", "/nonexistent/file.pcap"][..],
+            &["pakt-cli", "inspect", "/nonexistent/file.pcap", "--bogus"][..],
+            &["pakt-cli", "inspect", "/nonexistent/file.pcap", "--section"][..],
+        ] {
+            let err = run_args(&mut Vec::new(), &make(bad)).unwrap_err();
+            assert_eq!(err.to_string(), USAGE, "args={bad:?}");
+        }
+
+        // Known flag missing its value still reports missing value.
+        let err = run_args(
+            &mut Vec::new(),
+            &make(&["pakt-cli", "inspect", "/nonexistent/file.pcap", "--protocol"]),
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "missing value for --protocol");
     }
 }
 fn number(s: &str) -> Result<i128, String> {

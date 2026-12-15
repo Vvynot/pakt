@@ -11131,6 +11131,7 @@ mod local_paged_workbench_tests {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/coursework_attribution.pcapng");
         let (mut shared, ctx, mut frame) = open_local_paged(&fixture, Some(dir.0.join("cache")));
+        presentation::change(&ctx, |s| s.language = crate::i18n::Language::ZhCn);
         shared.local.switch_to_packets(&ctx);
         pump_local_until_idle(&mut shared, &ctx, &mut frame);
         let path = dir.0.join("whole.pcapng");

@@ -120,7 +120,22 @@ impl Task {
 
 const LOCAL_ROW_LIMIT: usize = 2048;
 const LOCAL_SCROLL_PREFETCH_ROWS: usize = 24;
+const MAX_TRANSIENT_RETRIES: u8 = 6;
 const LIVE_SUMMARY_REFRESH: Duration = Duration::from_millis(600);
+
+pub(crate) fn is_benign_cancel_error(msg: &str) -> bool {
+    msg.contains("视窗查询已取消")
+        || msg.contains("query cancelled")
+        || msg.contains("track query canceled")
+        || msg.contains("SQLite 9:")
+}
+
+pub(crate) fn is_transient_busy_error(msg: &str) -> bool {
+    msg.contains("SQLite 5:")
+        || msg.contains("SQLite 6:")
+        || msg.contains("database is locked")
+        || msg.contains("database table is locked")
+}
 const REMOTE_LIVE_SUMMARY_REFRESH: Duration = Duration::from_millis(750);
 const LIVE_SUMMARY_REFRESH_MAX: Duration = Duration::from_millis(2000);
 const REMOTE_LIVE_SUMMARY_REFRESH_MAX: Duration = Duration::from_millis(4000);
@@ -403,6 +418,8 @@ pub(super) struct ViewportProvider {
     pub detail: Option<Detail>,
     pub error: Option<String>,
     pub filter_error: Option<String>,
+    transient_retry_count: u8,
+    transient_retry_after: Option<Instant>,
     pub frame: RemoteTimelineFrame,
     overview_scope: Option<Scope>,
     overview_ready_scope: Option<Scope>,
@@ -483,6 +500,8 @@ impl ViewportProvider {
             detail: None,
             error: None,
             filter_error: None,
+            transient_retry_count: 0,
+            transient_retry_after: None,
             frame,
             overview_scope: None,
             overview_ready_scope: None,
@@ -627,16 +646,20 @@ impl ViewportProvider {
             return Err("本机录制已提交前缀的来源或顺序无效".into());
         }
         let grew = window.prefix.bytes() > current.prefix.bytes();
-        if self.pending_active.is_none() && window.prefix.frames() == current.prefix.frames() {
+        if self.error.is_none()
+            && self.pending_active.is_none()
+            && window.prefix.frames() == current.prefix.frames()
+        {
             self.live_tail.push_batch(&window.tail_rows);
             self.active_window = Some(window);
             return Ok(grew);
         }
         // Mirror `advance_remote`: never cancel an in-flight or queued SQLite
-        // query batch on every live IPC commit. Buffer tail rows immediately so
-        // incremental live-tail previews are never lost, and apply the latest
-        // stashed window in `poll()` once the current query batch drains.
-        if self.error.is_none() && (self.inflight.is_some() || !self.queue.is_empty()) {
+        // query batch on every live IPC commit, and never silently diverge
+        // bounds/through_id while an error is latched. Buffer tail rows
+        // immediately so incremental live-tail previews are never lost, and
+        // apply the latest stashed window in `poll()` once idle and error-free.
+        if self.error.is_some() || self.inflight.is_some() || !self.queue.is_empty() {
             self.live_tail.push_batch(&window.tail_rows);
             self.pending_active = Some(window);
             return Ok(grew);
@@ -776,6 +799,8 @@ impl ViewportProvider {
             || !self.local
             || self.replay_rows
             || self.replay_limit.is_some()
+            || self.has_inflight(|t| matches!(t, Task::PageEdge(..)))
+            || self.queue.iter().any(|t| matches!(t, Task::PageEdge(..)))
         {
             return 0;
         }
@@ -879,7 +904,13 @@ impl ViewportProvider {
     /// 将这部分连续尾窗行无缝追加到 `self.rows` 末尾（受 `LOCAL_ROW_LIMIT` 保护）并同步推进 `next_before`，
     /// 避免脱离瞬间因清空 `paged_preview` 导致列表截断与跳位。
     pub fn extend_older_from_live_tail(&mut self, max_rows: usize) -> usize {
-        if max_rows == 0 || !self.local || self.replay_rows || self.replay_limit.is_some() {
+        if max_rows == 0
+            || !self.local
+            || self.replay_rows
+            || self.replay_limit.is_some()
+            || self.has_inflight(|t| matches!(t, Task::PageEdge(..)))
+            || self.queue.iter().any(|t| matches!(t, Task::PageEdge(..)))
+        {
             return 0;
         }
         let Some(scope) = self.visible_page_scope.as_ref() else {
@@ -996,6 +1027,12 @@ impl ViewportProvider {
         self.live_tail_histogram_overlay_inner(bins, after_packet_id, horizon_ns, None, true)
     }
 
+    fn live_tail_visible_through_id(&self) -> u64 {
+        self.pending_active
+            .as_ref()
+            .map_or(self.through_id, |w| w.prefix.frames().max(self.through_id))
+    }
+
     fn live_tail_histogram_overlay_inner(
         &self,
         bins: &super::timeline_ui::TimelineProtocolBins,
@@ -1036,29 +1073,39 @@ impl ViewportProvider {
             (_, Some(f)) => live_tail_filter_supported(f),
             (true, None) => false,
         };
-        let has_tail_candidates = can_match_tail
-            && self
-                .live_tail
-                .latest_packet_id()
-                .is_some_and(|latest| latest > after_packet_id);
-        let pending = || {
-            self.live_tail
-                .newest_first_iter()
-                .take_while(move |row| has_tail_candidates && row.packet_id > after_packet_id)
-                .filter(move |row| {
-                    row.packet_id <= self.through_id
-                        && row.local_section == section
-                        && i128::from(row.time_ns) >= bins.start_ns
-                        && active_filter.is_none_or(|f| live_tail_matches_filter(row, f))
-                })
-        };
-        // Arrival order is not timestamp order. Tied timestamps and late
-        // packets must still add to an already partially filled bucket.
-        let last_tail_end = if has_tail_candidates {
-            pending().map(|r| i128::from(r.time_ns) + 1).max()
-        } else {
-            None
-        };
+        // Never stretch bins with an empty zero-filled tail across horizon_ns
+        // while an unsupported live-tail filter is waiting for SQLite.
+        if !overview && !can_match_tail {
+            return None;
+        }
+        let visible_through = self.live_tail_visible_through_id();
+        let has_tail_candidates = can_match_tail && !self.live_tail.is_empty();
+        // Arrival order is not timestamp order. Include rows newer than the
+        // completed snapshot OR at/after bins.end_ns (e.g. after returning from
+        // a historical pan where viewport_through_id == through_id but bins.end_ns < latest),
+        // while skipping rows already covered inside [bins.start_ns, bins.end_ns) <= after_packet_id.
+        let mut matched: Vec<&LiveTailRow> = Vec::new();
+        let mut last_tail_end: Option<i128> = None;
+        if has_tail_candidates {
+            for row in self.live_tail.newest_first_iter() {
+                if row.packet_id > visible_through || row.local_section != section {
+                    continue;
+                }
+                let time_ns = i128::from(row.time_ns);
+                if time_ns < bins.start_ns {
+                    continue;
+                }
+                if row.packet_id <= after_packet_id && time_ns < bins.end_ns {
+                    continue;
+                }
+                if active_filter.is_some_and(|f| !live_tail_matches_filter(row, f)) {
+                    continue;
+                }
+                let row_end = time_ns + 1;
+                last_tail_end = Some(last_tail_end.map_or(row_end, |prev| prev.max(row_end)));
+                matched.push(row);
+            }
+        }
         let horizon_end = horizon_ns.filter(|&h| h > bins.end_ns);
         if last_tail_end.is_none() && horizon_end.is_none() {
             return None;
@@ -1099,20 +1146,18 @@ impl ViewportProvider {
             };
             values[i] = values[i].saturating_add(n);
         };
-        if last_tail_end.is_some() {
-            for row in pending() {
-                let delta = i128::from(row.time_ns) - start_ns;
-                if delta < 0 {
-                    continue;
-                }
-                let i = (delta / bins.width_ns) as usize;
-                if i >= count {
-                    continue;
-                }
-                add(&mut packets, &row.protocol, i, 1);
-                if let Some(bytes) = &mut bytes {
-                    add(bytes, &row.protocol, i, row.original_len as usize);
-                }
+        for row in matched {
+            let delta = i128::from(row.time_ns) - start_ns;
+            if delta < 0 {
+                continue;
+            }
+            let i = (delta / bins.width_ns) as usize;
+            if i >= count {
+                continue;
+            }
+            add(&mut packets, &row.protocol, i, 1);
+            if let Some(bytes) = &mut bytes {
+                add(bytes, &row.protocol, i, row.original_len as usize);
             }
         }
         Some(TimelineProtocolBins {
@@ -1126,11 +1171,26 @@ impl ViewportProvider {
         })
     }
 
-    pub fn retry_remote(&mut self){
-        if self.is_remote_indexed(){
-            self.error=None;
-            self.invalidate_local_queries_keep_visible(true);
+    pub fn retry(&mut self) {
+        self.error = None;
+        self.transient_retry_count = 0;
+        self.transient_retry_after = None;
+        self.facets_cooldown_due = None;
+        self.analytics_cooldown_due = None;
+        if self.is_remote_indexed() {
+            self.worker.reset_remote_bridge();
         }
+        self.invalidate_local_queries_keep_visible(true);
+    }
+
+    pub fn retry_remote(&mut self) {
+        if self.is_remote_indexed() {
+            self.retry();
+        }
+    }
+
+    pub fn reset_remote_bridge(&mut self) {
+        self.worker.reset_remote_bridge();
     }
     pub fn advance_remote(
         &mut self,
@@ -1308,6 +1368,8 @@ impl ViewportProvider {
         self.selected = None;
         self.error = None;
         self.filter_error = None;
+        self.transient_retry_count = 0;
+        self.transient_retry_after = None;
         self.local_filter = None;
         self.local_facet_filter = None;
         self.protocol_facets = None;
@@ -1486,10 +1548,10 @@ impl ViewportProvider {
             return Ok(());
         }
         let (start_ns, end_ns) = self.bounds.absolute();
-        let duration = self.bounds.duration_seconds().max(0.000_000_001);
+        let raw_duration = self.bounds.duration_seconds();
         let scope = if let Some(range) = selection {
-            let start = range.0.clamp(0.0, duration);
-            let end = range.1.clamp(0.0, duration + 0.000_000_001);
+            let start = range.0.clamp(0.0, raw_duration);
+            let end = range.1.clamp(0.0, raw_duration + 0.000_000_001);
             let mut scope = self.bounds.scope(
                 self.through_id,
                 start,
@@ -1774,9 +1836,12 @@ impl ViewportProvider {
         filter: Filter,
         replay_end_ns: Option<i128>,
     ) -> Result<Scope, String> {
-        let duration = self.bounds.duration_seconds().max(0.000_000_001);
-        let start = range.0.min(range.1).clamp(0.0, duration);
-        let end = range.0.max(range.1).clamp(0.0, duration + 0.000_000_001);
+        let raw_duration = self.bounds.duration_seconds();
+        let start = range.0.min(range.1).clamp(0.0, raw_duration);
+        let end = range
+            .0
+            .max(range.1)
+            .clamp(0.0, raw_duration + 0.000_000_001);
         let mut scope = self.bounds.scope(
             self.through_id,
             start,
@@ -2071,10 +2136,11 @@ impl ViewportProvider {
             end_ns,
             filter: filter.clone(),
         };
-        let duration = self.bounds.duration_seconds().max(0.000_000_001);
+        let raw_duration = self.bounds.duration_seconds();
+        let duration = raw_duration.max(0.000_000_001);
         let to_scope = |range: (f64, f64), scope_filter: Filter| {
-            let start = range.0.clamp(0.0, duration);
-            let end = range.1.clamp(0.0, duration + 0.000_000_001);
+            let start = range.0.clamp(0.0, raw_duration);
+            let end = range.1.clamp(0.0, raw_duration + 0.000_000_001);
             self.bounds
                 .scope(
                     self.through_id,
@@ -2128,7 +2194,18 @@ impl ViewportProvider {
         };
         let (overview, overall_width) = aligned_histogram(&overall, start_ns, self.overview_visible_ns);
         self.lanes.window = Some(viewport.clone());
-        let (viewport, viewport_width) = aligned_histogram(&viewport, start_ns, visible_ns(view));
+        let (mut viewport, viewport_width) = aligned_histogram(&viewport, start_ns, visible_ns(view));
+        if self.is_appending() && replay_position.is_none() {
+            let stride = viewport_width.saturating_mul(4);
+            if stride > 0 {
+                let offset = viewport.start_ns.saturating_sub(start_ns).max(0);
+                let snapped_start = (start_ns + (offset / stride) * stride).max(start_ns);
+                let span = viewport.end_ns.saturating_sub(snapped_start);
+                if span > 0 && (span - 1) / viewport_width + 1 <= 256 {
+                    viewport.start_ns = snapped_start;
+                }
+            }
+        }
         self.lanes.base = Some(viewport.clone());
         let aligned_overall = clip_replay(overview,limit);
         let aligned_viewport = clip_replay(viewport.clone(),limit);
@@ -2137,10 +2214,26 @@ impl ViewportProvider {
             self.overview_scope = Some(aligned_overall);
             self.overview_width_ns = overall_width;
         }
+        let mut keep_inflight_viewport = false;
         if self.viewport_scope.as_ref() != Some(&aligned_viewport)
             || self.viewport_width_ns != viewport_width
         {
-            self.yield_local_query(true, false);
+            keep_inflight_viewport = self.is_appending()
+                && self.inflight.as_ref().is_some_and(|flight| {
+                    flight.items.iter().any(|(req, task)| {
+                        matches!(task, Task::Histogram(Chart::Viewport, _, _, w) if *w == viewport_width)
+                            && matches!(
+                                req,
+                                Request::ProtocolBuckets { scope, .. }
+                                    | Request::Buckets { scope, .. }
+                                if scope.filter == aligned_viewport.filter
+                                    && scope.local_section == aligned_viewport.local_section
+                            )
+                    })
+                });
+            if !keep_inflight_viewport {
+                self.yield_local_query(true, false);
+            }
             self.histogram(Chart::Viewport, aligned_viewport.clone(), viewport_width)?;
             self.viewport_scope = Some(aligned_viewport.clone());
             self.viewport_width_ns = viewport_width;
@@ -2153,9 +2246,11 @@ impl ViewportProvider {
         if self.context_scope != context {
             self.queue
                 .retain(|task| !matches!(task, Task::Histogram(Chart::ViewportContext, ..)));
-            if self.has_inflight(|task| {
-                matches!(task, Task::Histogram(Chart::ViewportContext, ..))
-            }) {
+            if !keep_inflight_viewport
+                && self.has_inflight(|task| {
+                    matches!(task, Task::Histogram(Chart::ViewportContext, ..))
+                })
+            {
                 self.interrupt(|task| matches!(task, Task::Histogram(Chart::ViewportContext, ..)));
             }
             self.context_scope = context;
@@ -2527,10 +2622,35 @@ impl ViewportProvider {
 
     fn queue_local_reveal(&mut self, point: ReplayPoint) -> Result<(), String> {
         let before = point.packet_id.checked_add(1).ok_or("报文帧号无效")?;
-        let mut scope = self.rows_scope.clone().ok_or("当前报文范围不可用")?;
-        if !includes_frame(self.replay_limit,point.time_ns,point.packet_id) {
+        if !includes_frame(self.replay_limit, point.time_ns, point.packet_id) {
             return Err("该报文还未回放到".into());
         }
+        let mut scope = match self.rows_scope.clone() {
+            Some(scope) => scope,
+            None => {
+                let (start_ns, end_ns) = self.bounds.absolute();
+                let filter = self
+                    .viewport_scope
+                    .as_ref()
+                    .map(|s| s.filter.clone())
+                    .or_else(|| {
+                        self.local_filter
+                            .as_ref()
+                            .and_then(|(_, compiled)| compiled.as_ref().ok().cloned())
+                    })
+                    .unwrap_or_default();
+                clip_replay(
+                    Scope {
+                        local_section: self.local_section,
+                        through_id: self.through_id,
+                        start_ns,
+                        end_ns,
+                        filter,
+                    },
+                    self.replay_limit,
+                )
+            }
+        };
         // An explicit timeline hit can be outside the list selection,
         // but it must never advance the replay.
         if point.time_ns < scope.start_ns || point.time_ns >= scope.end_ns {
@@ -2538,7 +2658,7 @@ impl ViewportProvider {
             if let Some(viewport) = &self.viewport_scope {
                 scope.filter = viewport.filter.clone();
             }
-            scope=clip_replay(scope,self.replay_limit);
+            scope = clip_replay(scope, self.replay_limit);
         }
         self.check_scope(&scope)?;
         self.yield_local_query(false, true);
@@ -2571,12 +2691,13 @@ impl ViewportProvider {
             }
             return Err("所选帧不在当前快照中".into());
         }
+        let local_file = self.local && !self.is_remote_indexed();
         self.yield_local_query(false, false);
         self.selected = Some((self.through_id, row.packet_id));
         self.detail = None;
         self.queue.retain(|task| !matches!(task, Task::Detail(..)));
         self.queue.push_front(Task::Detail(
-            Some(row.clone()),
+            (!local_file).then(|| row.clone()),
             row.packet_id,
             self.through_id,
         ));
@@ -2604,11 +2725,15 @@ impl ViewportProvider {
         {
             return Ok(());
         }
-        let expected = self
-            .rows
-            .iter()
-            .find(|candidate| candidate.packet_id == packet_id)
-            .cloned();
+        let local_file = self.local && !self.is_remote_indexed();
+        let expected = if local_file {
+            None
+        } else {
+            self.rows
+                .iter()
+                .find(|candidate| candidate.packet_id == packet_id)
+                .cloned()
+        };
         self.yield_local_query(false, false);
         self.selected = Some((self.through_id, packet_id));
         self.detail = None;
@@ -2629,6 +2754,54 @@ impl ViewportProvider {
             return Err("远端查询不属于当前来源快照".into());
         }
         Ok(())
+    }
+
+    fn clear_cancelled_task_scope(&mut self, task: &Task) {
+        match task {
+            Task::Histogram(Chart::Overview, ..) => {
+                if self.overview_ready_scope != self.overview_scope {
+                    self.overview_scope = None;
+                }
+            }
+            Task::Histogram(Chart::Viewport, ..) => {
+                if self.viewport_ready_scope != self.viewport_scope {
+                    self.viewport_scope = None;
+                }
+            }
+            Task::Histogram(Chart::ViewportContext, ..) => {
+                if self.context_ready_scope != self.context_scope {
+                    self.context_scope = None;
+                }
+            }
+            Task::Rows(scope, _) => {
+                if self.rows_scope.as_ref() == Some(scope)
+                    && self.visible_page_scope.as_ref() != Some(scope)
+                {
+                    self.rows_scope = None;
+                }
+            }
+            Task::Reveal(_, point, _) => {
+                if self.local_reveal == Some(*point) {
+                    self.local_reveal = None;
+                }
+            }
+            Task::ProtocolFacets(scope) => {
+                if self.facets_scope.as_ref() == Some(scope) {
+                    self.facets_scope = None;
+                }
+            }
+            Task::LocalAnalytics(scope) => {
+                if self.analytics_scope.as_ref() == Some(scope) {
+                    self.analytics_scope = None;
+                }
+            }
+            Task::Step(scope, ..) => {
+                if self.step_scope.as_ref() == Some(scope) {
+                    self.step_scope = None;
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) {
@@ -2671,6 +2844,8 @@ impl ViewportProvider {
                 return;
             }
             let elapsed = flight.started.elapsed();
+            let mut transient_failed: Vec<(Option<u64>, Task, String)> = Vec::new();
+            let mut any_succeeded = false;
             for (result, (request, task)) in results.into_iter().zip(flight.items) {
                 if matches!(&task, Task::Detail(_, _, snapshot) if *snapshot < self.through_id) {
                     continue;
@@ -2684,17 +2859,76 @@ impl ViewportProvider {
                 } else {
                     None
                 };
-                if let Err(error) = result.and_then(|data| self.accept(task, &request, data, elapsed)) {
+                match result {
+                    Ok(data) => {
+                        if let Err(error) = self.accept(task, &request, data, elapsed) {
+                            if is_benign_cancel_error(&error) {
+                                ctx.request_repaint();
+                                continue;
+                            }
+                            if let Some(ticket) = lane {
+                                self.lanes.accept(ticket, Err(error));
+                                ctx.request_repaint();
+                                continue;
+                            }
+                            self.pending_active = None;
+                            self.error = Some(error);
+                            self.queue.clear();
+                            return;
+                        }
+                        any_succeeded = true;
+                    }
+                    Err(error) => {
+                        if is_benign_cancel_error(&error) {
+                            self.clear_cancelled_task_scope(&task);
+                            ctx.request_repaint();
+                            continue;
+                        }
+                        if is_transient_busy_error(&error) {
+                            transient_failed.push((lane, task, error));
+                            continue;
+                        }
+                        if let Some(ticket) = lane {
+                            self.lanes.accept(ticket, Err(error));
+                            ctx.request_repaint();
+                            continue;
+                        }
+                        self.pending_active = None;
+                        self.error = Some(error);
+                        self.queue.clear();
+                        return;
+                    }
+                }
+            }
+            if !transient_failed.is_empty() {
+                if self.transient_retry_count < MAX_TRANSIENT_RETRIES {
+                    self.transient_retry_count = self.transient_retry_count.saturating_add(1);
+                    for (_, task, _) in transient_failed.into_iter().rev() {
+                        self.queue.push_front(task);
+                    }
+                    let delay = Duration::from_millis(60 * u64::from(self.transient_retry_count));
+                    self.transient_retry_after = Some(Instant::now() + delay);
+                    ctx.request_repaint_after(delay);
+                    return;
+                }
+                let mut fatal_error: Option<String> = None;
+                for (lane, _, error) in transient_failed {
                     if let Some(ticket) = lane {
                         self.lanes.accept(ticket, Err(error));
                         ctx.request_repaint();
-                        continue;
+                    } else if fatal_error.is_none() {
+                        fatal_error = Some(error);
                     }
+                }
+                if let Some(error) = fatal_error {
                     self.pending_active = None;
                     self.error = Some(error);
                     self.queue.clear();
                     return;
                 }
+            } else if any_succeeded {
+                self.transient_retry_count = 0;
+                self.transient_retry_after = None;
             }
         }
         if self.is_appending() && self.error.is_none() {
@@ -2722,13 +2956,25 @@ impl ViewportProvider {
         if self.inflight.is_some() || self.error.is_some() {
             return;
         }
+        if let Some(deadline) = self.transient_retry_after {
+            let now = Instant::now();
+            if now < deadline {
+                ctx.request_repaint_after(deadline.saturating_duration_since(now));
+                return;
+            }
+            self.transient_retry_after = None;
+        }
         // Drop any obsolete detail tasks targeting an older live prefix before dispatch.
         let current_through = self.through_id;
         self.queue.retain(
             |task| !matches!(task, Task::Detail(_, _, snapshot) if *snapshot < current_through),
         );
         if self.queue.is_empty() {
-            if let Some(window) = self.pending_active.take() {
+            if self.nearest_reply.is_some() {
+                if self.pending_active.is_some() {
+                    ctx.request_repaint();
+                }
+            } else if let Some(window) = self.pending_active.take() {
                 let frames = window.prefix.frames();
                 let sections = window.sections.clone();
                 if let Err(error) = self.advance_prefix(sections, frames, Some(window), None) {
@@ -2871,13 +3117,27 @@ impl ViewportProvider {
     ) -> Result<(), String> {
         match (task, data) {
             (Task::Histogram(chart, mut bins, start, width), data) => {
-                // A newer viewport request supersedes an in-flight response;
-                // never publish the old geometry while its replacement waits.
-                if self
+                let has_newer_queued = self
                     .queue
                     .iter()
-                    .any(|task| matches!(task, Task::Histogram(next, ..) if *next == chart))
-                {
+                    .any(|task| matches!(task, Task::Histogram(next, ..) if *next == chart));
+                let allow_live_progress = has_newer_queued
+                    && self.is_appending()
+                    && chart == Chart::Viewport
+                    && matches!(
+                        request,
+                        Request::ProtocolBuckets { scope, width_ns, .. }
+                            | Request::Buckets { scope, width_ns, .. }
+                        if *width_ns == self.viewport_width_ns
+                            && self.viewport_scope.as_ref().is_some_and(|cur| {
+                                cur.filter == scope.filter
+                                    && cur.local_section == scope.local_section
+                            })
+                    );
+                // A newer viewport request supersedes an in-flight response;
+                // never publish the old geometry while its replacement waits,
+                // except monotonic live-follow progress on the same grid & filter.
+                if has_newer_queued && !allow_live_progress {
                     return Ok(());
                 }
                 if chart == Chart::ViewportContext
@@ -2936,7 +3196,7 @@ impl ViewportProvider {
                                 self.counted_rows = Some((scope.clone(), None, total));
                             }
                             if self.local
-                                && self.overview_scope == self.viewport_scope
+                                && self.overview_scope.as_ref() == Some(scope)
                                 && self.overview_width_ns == width
                             {
                                 self.overview_ready_scope = Some(scope.clone());
@@ -2961,7 +3221,7 @@ impl ViewportProvider {
                             self.context_buckets = Some(result);
                         }
                     }
-                } else {
+                } else if !has_newer_queued {
                     self.queue
                         .push_front(Task::Histogram(chart, bins, start, width));
                 }
@@ -3156,8 +3416,15 @@ impl ViewportProvider {
                 if self.selected != Some((snapshot, packet_id)) {
                     return Ok(());
                 }
+                let local_file = self.local && !self.is_remote_indexed();
                 let matches_expected = match expected {
-                    Some(expected) => detail_matches_row(&detail, &expected),
+                    Some(expected) if !local_file => detail_matches_row(&detail, &expected),
+                    Some(expected) => {
+                        detail_matches_row(&detail, &expected)
+                            || (detail.row.packet_id == expected.packet_id
+                                && detail.row.captured_len == expected.captured_len
+                                && detail.raw.len() == expected.captured_len as usize)
+                    }
                     None => {
                         detail.row.packet_id == packet_id
                             && detail.raw.len() == detail.row.captured_len as usize
@@ -3198,10 +3465,11 @@ impl ViewportProvider {
             return Err("报文页不属于当前本机查询范围".into());
         }
         if let Some(point) = reveal {
-            if !page.rows.iter().any(|row| {
+            let found = page.rows.iter().any(|row| {
                 (row.packet_id, i128::from(row.time_ns)) == (point.packet_id, point.time_ns)
-            }) {
-                return Err("目标报文不在当前报文页中".into());
+            });
+            if !found {
+                self.local_reveal = None;
             }
             self.scroll = LocalScroll {
                 reset: true,
@@ -3241,8 +3509,10 @@ impl ViewportProvider {
             PacketEdge::Older(before) => {
                 if self.next_before != Some(before)
                     || self.rows.last().map(|row| row.packet_id) != Some(before)
-                    || rows.first().is_some_and(|row| row.packet_id >= before)
                 {
+                    return Ok(());
+                }
+                if rows.first().is_some_and(|row| row.packet_id >= before) {
                     return Err("本机报文续页与当前页尾不匹配".into());
                 }
                 let evict = (self.rows.len() + rows.len()).saturating_sub(LOCAL_ROW_LIMIT);
@@ -3257,8 +3527,10 @@ impl ViewportProvider {
             PacketEdge::Newer(after) => {
                 if !self.scroll.has_newer
                     || self.rows.first().map(|row| row.packet_id) != Some(after)
-                    || rows.last().is_some_and(|row| row.packet_id <= after)
                 {
+                    return Ok(());
+                }
+                if rows.last().is_some_and(|row| row.packet_id <= after) {
                     return Err("本机报文续页与当前页首不匹配".into());
                 }
                 let added = rows.len();
@@ -3432,9 +3704,10 @@ mod aligned_grid_tests {
             result.protocols.as_ref(),
             &[("TCP".into(), vec![2, 0, 1]), ("UDP".into(), vec![1, 1, 0])]
         );
-        assert_eq!(result.wire_bytes.unwrap()[0].1, [160, 0, 80]);
+        assert_eq!(result.wire_bytes.as_ref().unwrap()[0].1, [160, 0, 80]);
         assert_eq!(bins.protocols[0].1, [1]);
-        assert!(p.live_tail_histogram_overlay(&bins, 10).is_none());
+        // Once `result` covers [100, 121) through packet 10, no uncovered tail rows remain.
+        assert!(p.live_tail_histogram_overlay(&result, 10).is_none());
         p.live_tail.push_batch(&[row(11, 5000, 1, "ICMP")]);
         let rolled = p.live_tail_histogram_overlay(&bins, 10).unwrap();
         assert_eq!(
@@ -3495,11 +3768,20 @@ mod aligned_grid_tests {
                 .1,
             [1, 0, 0, 0, 0]
         );
-        // Quiet horizon extension even when no new tail packets arrived after after_packet_id.
+        // Quiet horizon extension when no tail packets sit past bins.end_ns or after_packet_id.
+        let quiet_bins = TimelineProtocolBins {
+            origin_ns: 100,
+            start_ns: 5000,
+            end_ns: 5005,
+            width_ns: 10,
+            bins: 1,
+            protocols: Arc::from([("ICMP".into(), vec![1])]),
+            wire_bytes: None,
+        };
         let quiet_extended = p
-            .live_tail_histogram_overlay_until(&bins, 12, Some(135), None)
+            .live_tail_histogram_overlay_until(&quiet_bins, 12, Some(5035), None)
             .unwrap();
-        assert_eq!((quiet_extended.bins, quiet_extended.end_ns), (4, 135));
+        assert_eq!((quiet_extended.bins, quiet_extended.end_ns), (4, 5035));
         assert_eq!(quiet_extended.protocols[0].1, [1, 0, 0, 0]);
     }
 
@@ -4190,6 +4472,30 @@ mod aligned_grid_tests {
             "stale prefix detail must never poison worker: {:?}",
             provider.error
         );
+        // pending_active must stay deferred until the caller consumes nearest_reply so
+        // reveal_local_frame never races against a prefix invalidation.
+        assert!(provider.pending_active.is_some());
+        assert_eq!(provider.through_id, 1);
+        assert_eq!(
+            provider.take_local_nearest_result(),
+            Some(Some(ReplayPoint {
+                time_ns: clicked,
+                packet_id: 1
+            })),
+            "the click completes against the exact prefix and section it saw"
+        );
+        for _ in 0..500 {
+            provider.poll(&ctx);
+            if (provider.idle() && provider.pending_active.is_none()) || provider.error.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(
+            provider.error.is_none(),
+            "draining pending_active after consuming nearest_reply must succeed: {:?}",
+            provider.error
+        );
         assert!(provider.pending_active.is_none());
         assert_eq!(provider.through_id, 2);
         assert_eq!(provider.live_tail_row(2), Some(&tail(1)));
@@ -4199,14 +4505,6 @@ mod aligned_grid_tests {
             provider.detail.as_ref().map(|d| d.row.packet_id),
             Some(1),
             "selected frame detail should load cleanly on the new prefix"
-        );
-        assert_eq!(
-            provider.take_local_nearest_result(),
-            Some(Some(ReplayPoint {
-                time_ns: clicked,
-                packet_id: 1
-            })),
-            "the click completes against the exact prefix and section it saw"
         );
         let view = provider.frame.bounds;
         let replay = Some((clicked, None));
@@ -5135,5 +5433,665 @@ mod aligned_grid_tests {
             .flat_map(|(_, counts)| counts)
             .sum();
         assert_eq!(total, 4, "2 base packets + packets #3 and #4 from live tail");
+    }
+
+    #[test]
+    fn nearest_with_pending_active_and_missing_rows_scope_does_not_latch_error() {
+        let source = SourceId {
+            host: String::new(),
+            profile: crate::local_viewport::PROFILE,
+            profile_id: String::new(),
+            generation: None,
+            started_ns: None,
+            session: "nearest-fallback".into(),
+            interface: "en0".into(),
+        };
+        let worker = RangeView::mock(source, Arc::new(|_| panic!("unexpected query"))).unwrap();
+        let bounds = TimeBounds::new(1_000, 5_000).unwrap();
+        let mut p = ViewportProvider::new(worker, bounds, 10);
+        p.local = true;
+        p.local_section = Some(0);
+        let tcp = Filter {
+            protocol: Some("TCP".into()),
+            ..Filter::default()
+        };
+        p.viewport_scope = Some(Scope {
+            local_section: Some(0),
+            through_id: 10,
+            start_ns: 1_000,
+            end_ns: 5_001,
+            filter: tcp.clone(),
+        });
+        // Even if rows_scope was invalidated right before reveal_local_frame runs,
+        // queue_local_reveal builds a valid fallback scope instead of returning Err.
+        p.rows_scope = None;
+        let target = ReplayPoint {
+            time_ns: 2_500,
+            packet_id: 4,
+        };
+        p.reveal_local_frame(target).unwrap();
+        assert!(p.error.is_none());
+        assert_eq!(p.local_reveal, Some(target));
+        assert!(matches!(
+            p.queue.back(),
+            Some(Task::Reveal(scope, point, 5))
+                if *point == target
+                    && scope.local_section == Some(0)
+                    && scope.through_id == 10
+                    && (scope.start_ns, scope.end_ns) == (1_000, 5_001)
+                    && scope.filter == tcp
+        ));
+    }
+
+    #[test]
+    fn live_tail_splice_skips_during_page_edge_and_stale_adjacent_is_benign() {
+        let source = SourceId {
+            host: String::new(),
+            profile: crate::local_viewport::PROFILE,
+            profile_id: String::new(),
+            generation: None,
+            started_ns: None,
+            session: "page-edge-race".into(),
+            interface: "en0".into(),
+        };
+        let worker = RangeView::mock(source, Arc::new(|_| panic!("unexpected query"))).unwrap();
+        let bounds = TimeBounds::new(1_000, 12_000).unwrap();
+        let mut p = ViewportProvider::new(worker, bounds, 105);
+        p.local = true;
+        p.local_section = Some(0);
+        let mk_tail = |id: u64| LiveTailRow {
+            packet_id: id,
+            time_ns: 1_000 + id * 10,
+            local_section: 0,
+            protocol: "TCP".into(),
+            linktype: 1,
+            captured_len: 60,
+            original_len: 60,
+            summary: format!("pkt {id}"),
+            source_mac: None,
+            destination_mac: None,
+            source_ip: None,
+            destination_ip: None,
+            source_port: None,
+            destination_port: None,
+            l7_badge: None,
+            smart_tag: None,
+            severity: 0,
+        };
+        let tail_rows: Vec<LiveTailRow> = (95..=105).map(mk_tail).collect();
+        p.live_tail.push_batch(&tail_rows);
+        let scope = Scope {
+            local_section: Some(0),
+            through_id: 105,
+            start_ns: 1_000,
+            end_ns: 12_001,
+            filter: Filter::default(),
+        };
+        p.rows = (98..=100).rev().map(|id| Row::from(&mk_tail(id))).collect();
+        p.rows_scope = Some(scope.clone());
+        p.visible_page_scope = Some(scope.clone());
+        p.next_before = Some(98);
+        p.scroll.has_newer = true;
+
+        // Queued Task::PageEdge blocks live_tail splicing at both ends.
+        p.queue
+            .push_back(Task::PageEdge(scope.clone(), PacketEdge::Newer(100)));
+        assert_eq!(p.splice_newer_from_live_tail(64), 0);
+        assert_eq!(p.extend_older_from_live_tail(64), 0);
+        p.queue.clear();
+
+        // In-flight Task::PageEdge also blocks live_tail splicing at both ends.
+        let edge_req = Request::LocalAdjacent {
+            scope: scope.clone(),
+            edge: PacketEdge::Older(98),
+        };
+        p.inflight = Some(Flight {
+            generation: 1,
+            started: Instant::now(),
+            items: vec![(edge_req, Task::PageEdge(scope.clone(), PacketEdge::Older(98)))],
+        });
+        assert_eq!(p.splice_newer_from_live_tail(64), 0);
+        assert_eq!(p.extend_older_from_live_tail(64), 0);
+        p.inflight = None;
+
+        // Stale PacketEdge::Older anchor mismatch is ignored cleanly without error.
+        let older_rows = vec![Row::from(&mk_tail(96))];
+        p.accept_adjacent(PacketEdge::Older(97), older_rows, false)
+            .unwrap();
+        assert!(p.error.is_none());
+        assert_eq!(
+            p.rows.iter().map(|r| r.packet_id).collect::<Vec<_>>(),
+            [100, 99, 98]
+        );
+
+        // Stale PacketEdge::Newer anchor mismatch is ignored cleanly without error.
+        let newer_rows = vec![Row::from(&mk_tail(103))];
+        p.accept_adjacent(PacketEdge::Newer(101), newer_rows.clone(), true)
+            .unwrap();
+        assert!(p.error.is_none());
+        assert_eq!(
+            p.rows.iter().map(|r| r.packet_id).collect::<Vec<_>>(),
+            [100, 99, 98]
+        );
+
+        // PacketEdge::Newer arriving after has_newer became false is also ignored cleanly.
+        p.scroll.has_newer = false;
+        p.accept_adjacent(PacketEdge::Newer(100), newer_rows, false)
+            .unwrap();
+        assert!(p.error.is_none());
+        assert_eq!(
+            p.rows.iter().map(|r| r.packet_id).collect::<Vec<_>>(),
+            [100, 99, 98]
+        );
+    }
+
+    #[test]
+    fn reveal_filter_mismatch_clears_reveal_without_latching_error() {
+        let source = SourceId {
+            host: String::new(),
+            profile: crate::local_viewport::PROFILE,
+            profile_id: String::new(),
+            generation: None,
+            started_ns: None,
+            session: "reveal-mismatch".into(),
+            interface: "en0".into(),
+        };
+        let worker = RangeView::mock(source, Arc::new(|_| panic!("unexpected query"))).unwrap();
+        let bounds = TimeBounds::new(1_000, 5_000).unwrap();
+        let mut p = ViewportProvider::new(worker, bounds, 10);
+        p.local = true;
+        p.local_section = Some(0);
+        let scope = Scope {
+            local_section: Some(0),
+            through_id: 10,
+            start_ns: 1_000,
+            end_ns: 5_001,
+            filter: Filter {
+                protocol: Some("TCP".into()),
+                ..Filter::default()
+            },
+        };
+        let target = ReplayPoint {
+            time_ns: 2_000,
+            packet_id: 5,
+        };
+        let filtered_row = Row {
+            local_section: Some(0),
+            packet_id: 4,
+            time_ns: 1_800,
+            linktype: 1,
+            captured_len: 60,
+            original_len: 60,
+            protocol: "TCP".into(),
+            summary: "tcp #4".into(),
+            source_mac: None,
+            destination_mac: None,
+            source_ip: None,
+            destination_ip: None,
+            source_port: None,
+            destination_port: None,
+        };
+        p.rows_scope = Some(scope.clone());
+        p.local_reveal = Some(target);
+        let req = Request::Rows {
+            scope: scope.clone(),
+            before_id: Some(6),
+            limit: 128,
+        };
+        let page = crate::remote::range_view::Rows {
+            snapshot: 10,
+            rows: vec![filtered_row.clone()],
+            next_before_id: None,
+        };
+        p.accept(
+            Task::Reveal(scope.clone(), target, 6),
+            &req,
+            Data::Rows(page),
+            Duration::from_millis(2),
+        )
+        .unwrap();
+        assert!(p.error.is_none());
+        assert!(p.local_reveal.is_none());
+        assert_eq!(p.rows, vec![filtered_row]);
+        assert_eq!(p.visible_page_scope.as_ref(), Some(&scope));
+    }
+
+    #[test]
+    fn benign_cancel_and_transient_busy_do_not_latch_error_and_retry_recovers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        assert!(is_benign_cancel_error("视窗查询已取消"));
+        assert!(is_benign_cancel_error("query cancelled"));
+        assert!(is_benign_cancel_error("track query canceled"));
+        assert!(is_benign_cancel_error("SQLite 9: interrupted"));
+        assert!(!is_benign_cancel_error("远端连接断开"));
+
+        assert!(is_transient_busy_error("SQLite 5: database is locked"));
+        assert!(is_transient_busy_error("SQLite 6: database table is locked"));
+        assert!(is_transient_busy_error("database is locked"));
+        assert!(is_transient_busy_error("database table is locked"));
+        assert!(!is_transient_busy_error("远端连接断开"));
+
+        let ctx = egui::Context::default();
+        let mk_source = |session: &str| SourceId {
+            host: "fixture".into(),
+            profile: "远端",
+            profile_id: String::new(),
+            generation: None,
+            started_ns: None,
+            session: session.into(),
+            interface: "eth0".into(),
+        };
+        let bounds = TimeBounds::new(1_000, 2_000).unwrap();
+        let scope = Scope {
+            local_section: None,
+            through_id: 10,
+            start_ns: 1_000,
+            end_ns: 2_001,
+            filter: Filter::default(),
+        };
+
+        // 1. Benign cancel ignores error without clearing queued sibling tasks.
+        let cancel_calls = Arc::new(AtomicUsize::new(0));
+        let cancel_calls_rpc = Arc::clone(&cancel_calls);
+        let cancel_rpc: Arc<
+            dyn Fn(serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync,
+        > = Arc::new(move |_| {
+            cancel_calls_rpc.fetch_add(1, Ordering::AcqRel);
+            Err("SQLite 9: interrupted".into())
+        });
+        let cancel_worker =
+            RangeView::mock_with_capabilities(mk_source("benign-cancel"), cancel_rpc, true, true)
+                .unwrap();
+        let mut cancel_p = ViewportProvider::new(cancel_worker, bounds, 10);
+        cancel_p.rows_scope = Some(scope.clone());
+        cancel_p.queue.push_back(Task::Rows(scope.clone(), None));
+        cancel_p.queue.push_back(Task::Rows(scope.clone(), Some(5)));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !cancel_p.idle() && Instant::now() < deadline {
+            cancel_p.poll(&ctx);
+            assert!(
+                cancel_p.error.is_none(),
+                "benign cancel must not latch error: {:?}",
+                cancel_p.error
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(cancel_p.idle());
+        assert!(cancel_p.error.is_none());
+        assert_eq!(
+            cancel_calls.load(Ordering::Acquire),
+            2,
+            "benign cancel must not drop queued sibling tasks"
+        );
+        assert!(cancel_p.rows_scope.is_none());
+
+        // 2. Transient SQLITE_BUSY retries with bounded backoff and recovers cleanly.
+        let busy_calls = Arc::new(AtomicUsize::new(0));
+        let busy_calls_rpc = Arc::clone(&busy_calls);
+        let busy_rpc: Arc<
+            dyn Fn(serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync,
+        > = Arc::new(move |_| match busy_calls_rpc.fetch_add(1, Ordering::AcqRel) {
+            0 | 1 => Err("SQLite 5: database is locked".into()),
+            _ => Ok(serde_json::json!({
+                "rows": [{
+                    "packet_id": "10",
+                    "time_ns": "1500",
+                    "linktype": 1,
+                    "captured_len": 2,
+                    "original_len": 2,
+                    "protocol": "UDP",
+                    "summary": "recovered",
+                    "source_mac": null,
+                    "destination_mac": null,
+                    "source_ip": null,
+                    "destination_ip": null
+                }],
+                "next_before_id": null,
+                "snapshot_last_id": "10"
+            })),
+        });
+        let busy_worker =
+            RangeView::mock_with_capabilities(mk_source("transient-busy"), busy_rpc, true, true)
+                .unwrap();
+        let mut p = ViewportProvider::new(busy_worker, bounds, 10);
+        p.rows_scope = Some(scope.clone());
+        p.queue.push_back(Task::Rows(scope.clone(), None));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut saw_retry = false;
+        while (!p.idle() || p.transient_retry_after.is_some()) && Instant::now() < deadline {
+            p.poll(&ctx);
+            assert!(
+                p.error.is_none(),
+                "transient busy must retry instead of latching: {:?}",
+                p.error
+            );
+            if p.transient_retry_count > 0 {
+                saw_retry = true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(saw_retry, "expected transient retry count to increment");
+        assert_eq!(busy_calls.load(Ordering::Acquire), 3);
+        assert!(p.error.is_none());
+        assert_eq!(p.transient_retry_count, 0);
+        assert!(p.transient_retry_after.is_none());
+        assert_eq!(p.rows.len(), 1);
+        assert_eq!(p.rows[0].packet_id, 10);
+
+        // 3. Exhausted transient retries latch error, and retry() clears & resumes.
+        let fail_rpc: Arc<
+            dyn Fn(serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync,
+        > = Arc::new(|_| Err("SQLite 5: database is locked".into()));
+        let fail_worker =
+            RangeView::mock_with_capabilities(mk_source("retry-exhausted"), fail_rpc, true, true)
+                .unwrap();
+        let mut exhausted = ViewportProvider::new(fail_worker, bounds, 10);
+        exhausted.transient_retry_count = MAX_TRANSIENT_RETRIES;
+        exhausted.rows_scope = Some(scope.clone());
+        exhausted.queue.push_back(Task::Rows(scope, None));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while exhausted.error.is_none() && Instant::now() < deadline {
+            exhausted.poll(&ctx);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            exhausted
+                .error
+                .as_deref()
+                .is_some_and(is_transient_busy_error),
+            "exhausted retries must latch error: {:?}",
+            exhausted.error
+        );
+        exhausted.retry();
+        assert!(exhausted.error.is_none());
+        assert_eq!(exhausted.transient_retry_count, 0);
+        assert!(exhausted.transient_retry_after.is_none());
+        assert!(exhausted.rows_scope.is_none());
+        assert!(exhausted.viewport_scope.is_none());
+    }
+
+    #[test]
+    fn live_tail_overlay_fills_historical_pan_gap_and_respects_unsupported_filter() {
+        let source = SourceId {
+            host: String::new(),
+            profile: crate::local_viewport::PROFILE,
+            profile_id: String::new(),
+            generation: None,
+            started_ns: None,
+            session: "pan-gap-overlay".into(),
+            interface: "en0".into(),
+        };
+        let worker = RangeView::mock(source, Arc::new(|_| panic!("unexpected query"))).unwrap();
+        let bounds = TimeBounds::new(100, 200).unwrap();
+        let mut p = ViewportProvider::new(worker, bounds, 10);
+        p.local = true;
+        p.local_section = Some(0);
+        let mk_tail = |id: u64, time_ns: u64, protocol: &str| LiveTailRow {
+            packet_id: id,
+            time_ns,
+            local_section: 0,
+            protocol: protocol.into(),
+            linktype: 1,
+            captured_len: 60,
+            original_len: 60,
+            summary: String::new(),
+            source_mac: None,
+            destination_mac: None,
+            source_ip: Some("10.0.0.1".into()),
+            destination_ip: Some("10.0.0.2".into()),
+            source_port: Some(1234),
+            destination_port: Some(443),
+            l7_badge: None,
+            smart_tag: None,
+            severity: 0,
+        };
+        // Packets 1..=2 sit inside the historical [100, 120) bins; packets 6..=10 sit in [120, 200).
+        p.live_tail.push_batch(&[
+            mk_tail(1, 105, "TCP"),
+            mk_tail(2, 115, "TCP"),
+            mk_tail(6, 125, "TCP"),
+            mk_tail(7, 145, "UDP"),
+            mk_tail(8, 165, "TCP"),
+            mk_tail(10, 185, "UDP"),
+        ]);
+        // Returning from a historical pan: bins cover [100, 120) while viewport_through_id == through_id (10).
+        let historical_bins = TimelineProtocolBins {
+            origin_ns: 100,
+            start_ns: 100,
+            end_ns: 120,
+            width_ns: 10,
+            bins: 2,
+            protocols: Arc::from([("TCP".into(), vec![1, 1])]),
+            wire_bytes: None,
+        };
+        let filled = p
+            .live_tail_histogram_overlay_until(&historical_bins, 10, Some(200), None)
+            .expect("historical pan gap must be filled from live_tail");
+        assert_eq!((filled.start_ns, filled.end_ns, filled.bins), (100, 200, 10));
+        // Bins 0..2 retain the exact base counts [1, 1] (no double-count of packets 1 & 2);
+        // bins 2..10 are populated with packets 6, 7, 8, 10 instead of zeros.
+        let tcp = &filled
+            .protocols
+            .iter()
+            .find(|(name, _)| name == "TCP")
+            .unwrap()
+            .1;
+        let udp = &filled
+            .protocols
+            .iter()
+            .find(|(name, _)| name == "UDP")
+            .unwrap()
+            .1;
+        assert_eq!(tcp.as_slice(), &[1, 1, 1, 0, 0, 0, 1, 0, 0, 0]);
+        assert_eq!(udp.as_slice(), &[0, 0, 0, 0, 1, 0, 0, 0, 1, 0]);
+
+        // Unsupported live-tail filter must NOT zero-stretch bins across horizon_ns.
+        let unsupported_filter = {
+            use crate::source::{
+                packet_filter::{FilterCondition, FilterMode, FilterPredicate, FilterRelation},
+                Address, AddressDirection, AddressMatcher,
+            };
+            PacketFilterSet::new(
+                FilterMode::All,
+                vec![FilterCondition {
+                    relation: FilterRelation::IsNot,
+                    predicate: FilterPredicate::Address {
+                        direction: AddressDirection::Either,
+                        matcher: AddressMatcher::Exact(Address::Ip("10.0.0.1".parse().unwrap())),
+                    },
+                }],
+            )
+            .unwrap()
+        };
+        assert!(!live_tail_filter_supported(&unsupported_filter));
+        assert!(p
+            .live_tail_histogram_overlay_until(
+                &historical_bins,
+                10,
+                Some(200),
+                Some(&unsupported_filter),
+            )
+            .is_none());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn live_tail_overlay_includes_pending_active_and_live_scroll_keeps_inflight_viewport() {
+        use protocol_analyzer_core::{FileCaptureStream, ObservedFrame, SourceMetadata};
+        use std::io::Write;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let fixture = include_bytes!("../../../fixtures/coursework_attribution.pcapng");
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "pa-vp-live-follow-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mut all_frames: Vec<ObservedFrame> = Vec::new();
+        let mut stream = FileCaptureStream::new(std::io::Cursor::new(fixture.as_slice())).unwrap();
+        while let Some(frame) = stream.next_frame().unwrap() {
+            all_frames.push(frame);
+        }
+        assert!(all_frames.len() >= 2);
+
+        let rec_path = root.join("live-follow.pcapng");
+        {
+            let mut f = std::fs::File::create(&rec_path).unwrap();
+            f.write_all(fixture).unwrap();
+            f.sync_all().unwrap();
+        }
+        let writer = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&rec_path)
+            .unwrap();
+        let source = SourceId {
+            host: String::new(),
+            profile: crate::local_viewport::PROFILE,
+            profile_id: String::new(),
+            generation: None,
+            started_ns: None,
+            session: "live-follow-keep-inflight".into(),
+            interface: "en0".into(),
+        };
+        let (active_rec, mut index) = crate::local_viewport::ActiveRecording::prepare_for_test(
+            &rec_path,
+            writer,
+            source,
+            SourceMetadata {
+                backend: "test".into(),
+                interface: Some("en0".into()),
+                clock: None,
+            },
+        )
+        .unwrap();
+
+        let tail = |i: usize| {
+            crate::live_tail::extract_live_tail_row(i as u64 + 1, &all_frames[i].observation)
+                .unwrap()
+        };
+        let prefix_1 = index.commit(vec![all_frames[0].clone()]).unwrap();
+        let window_1 = crate::local_viewport::ActiveWindow::new(prefix_1)
+            .unwrap()
+            .with_tail_rows(Arc::from([tail(0)]));
+        let worker = RangeView::local_active(Arc::clone(&active_rec), window_1.clone()).unwrap();
+        let mut p = ViewportProvider::new_active(worker, window_1).unwrap();
+
+        // 1. Committed rows waiting in pending_active are visible immediately in live_tail overlay.
+        let prefix_2 = index.commit(vec![all_frames[1].clone()]).unwrap();
+        let tail_1 = tail(1);
+        let window_2 = crate::local_viewport::ActiveWindow::new(prefix_2)
+            .unwrap()
+            .with_tail_rows(Arc::from([tail_1.clone()]));
+        let base_ns = i128::from(tail(0).time_ns);
+        let base_bins = TimelineProtocolBins {
+            origin_ns: base_ns,
+            start_ns: base_ns,
+            end_ns: base_ns + 1,
+            width_ns: 1_000_000_000,
+            bins: 1,
+            protocols: Arc::from([(tail(0).protocol.clone(), vec![1])]),
+            wire_bytes: None,
+        };
+        p.live_tail.push_batch(&[tail_1.clone()]);
+        p.pending_active = Some(window_2);
+        assert_eq!(p.through_id, 1);
+        assert_eq!(p.live_tail_visible_through_id(), 2);
+        let overlaid = p
+            .live_tail_histogram_overlay_until(&base_bins, 1, None, None)
+            .expect("pending_active frame must appear immediately in live_tail overlay");
+        let overlaid_total: usize = overlaid
+            .protocols
+            .iter()
+            .flat_map(|(_, counts)| counts)
+            .sum();
+        assert_eq!(overlaid_total, 2);
+        p.pending_active = None;
+
+        // 2. Live-follow scroll with same filter & viewport_width does NOT cancel in-flight Chart::Viewport.
+        p.bounds = TimeBounds::new(1_000_000_000, 61_000_000_000).unwrap();
+        p.sync_scopes((10.0, 40.0), None, Filter::default())
+            .unwrap();
+        let initial_scope = p.viewport_scope.clone().unwrap();
+        let initial_width = p.viewport_width_ns;
+        let inflight_req = Request::ProtocolBuckets {
+            scope: initial_scope.clone(),
+            width_ns: initial_width,
+            after_id: None,
+        };
+        let inflight_bins = ProtocolBuckets::new(initial_scope.clone(), initial_width, true).unwrap();
+        p.queue.clear();
+        p.inflight = Some(Flight {
+            generation: 42,
+            started: Instant::now(),
+            items: vec![(
+                inflight_req,
+                Task::Histogram(
+                    Chart::Viewport,
+                    inflight_bins,
+                    initial_scope.start_ns,
+                    initial_width,
+                ),
+            )],
+        });
+
+        // Shift live-follow window by 2s (same 30s span -> same viewport_width, same filter):
+        // in-flight Chart::Viewport must NOT be cancelled; replacement is queued instead.
+        p.sync_scopes((12.0, 42.0), None, Filter::default())
+            .unwrap();
+        assert_eq!(
+            p.inflight.as_ref().map(|f| f.generation),
+            Some(42),
+            "live-follow drift with same filter & width must not cancel in-flight Chart::Viewport"
+        );
+        assert!(p
+            .queue
+            .iter()
+            .any(|t| matches!(t, Task::Histogram(Chart::Viewport, ..))));
+
+        // Zoom change (different viewport_width) DOES cancel in-flight Chart::Viewport.
+        p.sync_scopes((12.0, 22.0), None, Filter::default())
+            .unwrap();
+        assert!(
+            p.inflight.is_none(),
+            "zoom change must cancel stale in-flight Chart::Viewport"
+        );
+
+        // Filter change ALSO cancels in-flight Chart::Viewport.
+        let zoom_scope = p.viewport_scope.clone().unwrap();
+        let zoom_width = p.viewport_width_ns;
+        let zoom_req = Request::ProtocolBuckets {
+            scope: zoom_scope.clone(),
+            width_ns: zoom_width,
+            after_id: None,
+        };
+        let zoom_bins = ProtocolBuckets::new(zoom_scope.clone(), zoom_width, true).unwrap();
+        p.queue.clear();
+        p.inflight = Some(Flight {
+            generation: 43,
+            started: Instant::now(),
+            items: vec![(
+                zoom_req,
+                Task::Histogram(Chart::Viewport, zoom_bins, zoom_scope.start_ns, zoom_width),
+            )],
+        });
+        let tcp_filter = Filter {
+            protocol: Some("TCP".into()),
+            ..Filter::default()
+        };
+        p.sync_scopes((12.0, 22.0), None, tcp_filter).unwrap();
+        assert!(
+            p.inflight.is_none(),
+            "filter change must cancel stale in-flight Chart::Viewport"
+        );
+
+        p.join_local_worker();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

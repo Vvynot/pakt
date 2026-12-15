@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.14] - 2026-12-15
+
+Major stability, cross-platform ergonomics, remote reliability, and visual craft update (**Build 134**).
+
+### Fixed
+
+- **Paged Viewport Deadlocks, Permanent Error Latch & Live Detail Timeline Gaps**
+  - Fixed 7 verified race conditions (`Task::Nearest` + `pending_active`, `live_tail` splice vs in-flight `Task::PageEdge`, `Task::Reveal` filter mismatch, transient `SQLITE_BUSY` / benign cancellation, live-headroom `TimeBounds::scope` rounding, `request_latest_page` section mismatch, and local `LiveTailRow` ARP detail check) that previously latched `provider.error` (`"Unable to query paged range"`) permanently with no recovery path.
+  - Added unified `ViewportProvider::retry()` with an inline **Retry** button and bounded automatic backoff on transient `SQLITE_BUSY` locks.
+  - Fixed live-follow Detail timeline leaving an 88% blank tail after returning from historical pans or while `pending_active` commits wait, and eliminated the 60 Hz `Chart::Viewport` cancellation livelock during smooth live scrolling.
+  - Replaced per-query OS thread + 5 ms Condvar cancellation monitors in `local_viewport` with a zero-overhead shared `Arc<AtomicBool>` flag, added periodic cancellation checks to `paged-history` topology pass-2 scans, cleared stale `packet_area` across tab switches, and fixed half-open `[start, last_ns + 1)` range clamping so the final frame is never excluded.
+- **macOS & Windows Multi-Track Collapse Smoothness**
+  - Held topology card-count layout steady during the 180 ms multi-track collapse animation (preventing 4–6 synchronous topology scans or SQLite/SSH queries mid-animation), clipped the tracks container cleanly to `target_h * progress`, suppressed new catalog/lane queries while collapsing, and synced `Workspace::split` to animation visibility.
+- **Remote First-Connection Reliability & Agent Readiness**
+  - Relaxed SSH cold-connect thresholds (`ConnectTimeout=15`, `ServerAliveInterval=10`, `ServerAliveCountMax=3`, `30 s` cold-start budget) and added a single cancel-aware transparent retry strictly for idempotent cold `hello` RPCs on transient failures.
+  - Switched Linux `ServiceUnavailable` and missing-binary classification to per-line matching so first-connection `Warning: Permanently added …` banners no longer hide service recovery, and allowed `ssh` up to 250 ms to flush stderr before `kill()`.
+  - Opened `Agent` state before atomically binding Unix `agent.sock` with mode `0600` (`umask(0o177)`), raised `MAX_BRIDGES` from `4` to `16`, waited for valid `agent.endpoint` on Windows startup, extended service readiness polling to `10 s`, and reset stale `RemoteIndex` bridges on reconnect or host switch.
+- **Windows High-DPI Rendering, Clipping Prevention, Default UAC Elevation & UIPI Drag-and-Drop**
+  - Set Windows default interface scale to `100%` (matching native `100%`/`125%`/`150%`/`175%` DPI cleanly), tuned Windows CJK baseline offset (`y_offset_factor = -0.03`), expanded vertical glyph clip margin in `theme::line`, and resolved text clipping/overflow across topology cards, packet badges, Settings rows, filter/rule rows, command palette, diagnostics combo, and timeline hover HUD.
+  - Updated Windows release builds to embed `requireAdministrator` UAC elevation automatically (`ProtocolAnalyzer.manifest`) so local `PktMon`/`SIO_RCVALL` capture works immediately, while debug/test builds stay `asInvoker` (`ProtocolAnalyzer.dev.manifest`) and `tools/pakt-cli.exe` stays unprivileged.
+  - Added Win32 UIPI `ChangeWindowMessageFilterEx` (`WM_DROPFILES`/`WM_COPYDATA`/`WM_COPYGLOBALDATA`) plus `RevokeDragDrop` + `WM_DROPFILES` subclassing so dragging `.pcap`/`.pcapng` files from unelevated Explorer into elevated `Pakt.exe` works seamlessly.
+- **State-Machine, Hotkey, Modal, Review, Bookmark & CLI Polish**
+  - Fixed macOS "Hide to Menu Bar" race when the Menu Bar icon was disabled (`Preferences` flushed before `Suspend`).
+  - Converted Settings destructive confirmations to Escape-cancellable modals; prevented `Cmd/Ctrl+O`, `Cmd/Ctrl+S`, `Cmd/Ctrl+K`, `Cmd/Ctrl+F`, and workspace hotkeys from firing behind Command Palette, Custom Tracks, or Welcome screen; guarded active Indexed Archive exports on close; prevented Paged Review from showing Page 1 rows under `"2 / N"` while Page 2 loads; gated macOS live bookmark forwarding and cleaned up `jump_to_bookmark` replay state.
+  - Added `-h`/`--help` and pre-open subcommand/flag/duration validation in `pakt-cli`.
+
+### Changed
+
+- **Workbench Upper-Half Hierarchy & Visual Craft**
+  - Refined the top source bar (framed source pill with live capture dot, soft rose-tinted `Stop Capture` pill with stop glyph, crisp `Settings` pill) and timeline header (inline protocol color legend dots in trailing space, framed `Window` duration pill, soft emerald `Follow Live` pill, and rounded `LIVE` canvas badge).
+  - Polished topology cards (taller anti-clipping cards, leading protocol/status dot, calmer resting Bezier opacity, and floating midpoint throughput pill on hovered edges) and Inspector selection highlights while preserving all tabs, aligned sparklines, and agreed interactions.
+  - Completed Tier-1 English-default localization across the workbench, Inspector, Diagnostics/Review, filters, open progress bar, and macOS Menu Bar popover (`Pakt` branding).
+
 ## [0.21.13] - 2026-12-15
 
 Initial public open-source release of **Pakt** under dual `MIT OR Apache-2.0` licensing.
@@ -36,5 +69,6 @@ Initial public open-source release of **Pakt** under dual `MIT OR Apache-2.0` li
 - **Cross-Platform CI, Release & Website Automation**
   - 3-OS GitHub Actions CI matrix (`macos-latest`, `ubuntu-latest`, `windows-latest`) enforcing `-D warnings`, packaging verification, and automated GitHub Releases with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/Vvynot/pakt/compare/v0.21.13...HEAD
+[Unreleased]: https://github.com/Vvynot/pakt/compare/v0.21.14...HEAD
+[0.21.14]: https://github.com/Vvynot/pakt/compare/v0.21.13...v0.21.14
 [0.21.13]: https://github.com/Vvynot/pakt/releases/tag/v0.21.13

@@ -9,10 +9,12 @@ pub(crate) use super::metrics::{
 };
 
 pub(crate) fn control_row(ui: &mut Ui) {
+    super::sync_thread_language(ui.ctx());
     Size::Regular.apply(ui.spacing_mut());
 }
 
 pub(crate) fn compact_row(ui: &mut Ui) {
+    super::sync_thread_language(ui.ctx());
     Size::Compact.apply(ui.spacing_mut());
 }
 
@@ -58,7 +60,7 @@ pub(crate) fn menu_layout(ui: &mut Ui, max_items: usize) {
     let slot = (room / max_items.max(1) as f32).floor();
     let spacing = ui.spacing_mut();
     spacing.item_spacing.y = 0.;
-    spacing.interact_size.y = slot.clamp(16., COMPACT_HEIGHT);
+    spacing.interact_size.y = slot.clamp(20., COMPACT_HEIGHT);
     spacing.button_padding.y = 0.;
 }
 
@@ -160,10 +162,11 @@ pub(crate) fn choices<T: Copy + PartialEq>(ui: &mut Ui, selected: &mut T, choice
     let available = ui.available_width().max(1.);
     if width * choices.len() as f32 > available {
         // Do not wrap an exclusive group into an ambiguous second row.
+        let fallback = crate::i18n::tr(ui.ctx(), "Select", "选择");
         let active = choices
             .iter()
             .find(|(v, _)| v == selected)
-            .map_or("选择", |(_, s)| *s);
+            .map_or(fallback, |(_, s)| *s);
         let response = combo(ui.next_auto_id())
             .width(available.min(width + ui.spacing().icon_width + ui.spacing().icon_spacing))
             .truncate()

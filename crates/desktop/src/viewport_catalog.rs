@@ -31,17 +31,20 @@ pub(super) struct Cache {
     last: Option<(Request, Reply)>,
     running: Option<Running>,
     next: Option<Instant>,
+    retry_after: Option<Instant>,
 }
 impl Cache {
     pub(super) fn clear_for_section(&mut self) {
         self.last = None;
         self.running = None;
         self.next = None;
+        self.retry_after = None;
     }
 
     pub(super) fn shutdown(&mut self) {
         self.running = None;
         self.next = None;
+        self.retry_after = None;
         self.worker.shutdown();
     }
 }
@@ -57,6 +60,7 @@ impl ViewportProvider {
     pub fn close_catalog(&mut self) {
         self.lanes.catalog.running = None;
         self.lanes.catalog.next = None;
+        self.lanes.catalog.retry_after = None;
         self.lanes.entries.clear();
         self.end_tracks();
     }
@@ -102,9 +106,24 @@ impl ViewportProvider {
             if job.key != key && !(live && job.key.overlaps(&key)) {
                 cache.running = None;
                 cache.next = None;
+                cache.retry_after = None;
             } else if let Some(reply) = job.ticket.poll() {
-                cache.last = Some((job.key.clone(), reply));
-                cache.running = None;
+                match reply {
+                    Err(ref err)
+                        if is_benign_cancel_error(err) || is_transient_busy_error(err) =>
+                    {
+                        cache.running = None;
+                        cache.next = None;
+                        cache.retry_after = Some(now + Duration::from_millis(80));
+                        ctx.request_repaint_after(Duration::from_millis(80));
+                        return Ok(stale_preview);
+                    }
+                    other => {
+                        cache.last = Some((job.key.clone(), other));
+                        cache.running = None;
+                        cache.retry_after = None;
+                    }
+                }
             }
         }
         let mut preview = None;
@@ -125,6 +144,10 @@ impl ViewportProvider {
         }
         let cache = &self.lanes.catalog;
         if cache.running.is_some() {
+            return Ok(preview);
+        }
+        if let Some(deadline) = cache.retry_after.filter(|t| *t > now) {
+            ctx.request_repaint_after(deadline - now);
             return Ok(preview);
         }
         if live {

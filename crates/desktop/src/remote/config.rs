@@ -418,7 +418,7 @@ impl RemoteConfig {
             let prepare = if restart {
                 r"foreach ($agent in $agents) { $p = Get-Process -Id $agent.ProcessId -ErrorAction SilentlyContinue; if ($p) { if ($p.CloseMainWindow()) { $null = $p.WaitForExit(1500) }; if (-not $p.HasExited) { Stop-Process -Id $agent.ProcessId -Force -ErrorAction Stop; Wait-Process -Id $agent.ProcessId -Timeout 3 -ErrorAction SilentlyContinue } } }; "
             } else {
-                r"if ($agents.Count -gt 0) { exit 0 }; "
+                r"if ($agents.Count -gt 0) { if ($old) { exit 0 }; $proc = Get-Process -Id $agents[0].ProcessId -ErrorAction SilentlyContinue }; "
             };
             return powershell_encoded_command(&format!(
                 concat!(
@@ -440,8 +440,8 @@ impl RemoteConfig {
                     r#"[int]$Matches[1] -gt 0 -and [int]$Matches[1] -le 65535) {{ $Matches[2] }} }}; "#,
                     r#"$old = EndpointToken (Get-Content -Raw -LiteralPath $endpoint -ErrorAction SilentlyContinue); "#,
                     r#"{prepare}[IO.Directory]::CreateDirectory($dir) | Out-Null; "#,
-                    r#"$argDir = $quote + $dirArg + $quote; $agent = Start-Process -WindowStyle Hidden -FilePath $bin -PassThru -ArgumentList 'serve','--state-dir',$argDir; "#,
-                    r#"for ($i = 0; $i -lt 30; $i++) {{ $agent.Refresh(); if ($agent.HasExited) {{ exit 44 }}; "#,
+                    r#"if (-not $proc -or $proc.HasExited) {{ $argDir = $quote + $dirArg + $quote; $proc = Start-Process -WindowStyle Hidden -FilePath $bin -PassThru -ArgumentList 'serve','--state-dir',$argDir }}; "#,
+                    r#"for ($i = 0; $i -lt 100; $i++) {{ $proc.Refresh(); if ($proc.HasExited) {{ exit 44 }}; "#,
                     r#"$current = EndpointToken (Get-Content -Raw -LiteralPath $endpoint -ErrorAction SilentlyContinue); "#,
                     r#"if ($current -and $current -cne $old) {{ exit 0 }}; Start-Sleep -Milliseconds 100 }}; exit 44"#,
                 ),
@@ -496,7 +496,7 @@ log=$(mktemp \"$dir/.start.XXXXXXXX\") || exit 1; \
 trap 'rm -f \"$log\"' EXIT; \
 nohup \"$bin\" serve --state-dir \"$dir\" </dev/null >\"$log\" 2>&1 & pid=$!; \
 i=0; \
-while [ \"$i\" -lt 30 ]; do \
+while [ \"$i\" -lt 100 ]; do \
 probe && exit 0; \
 kill -0 \"$pid\" 2>/dev/null || break; \
 sleep 0.1; \
@@ -1906,6 +1906,8 @@ done
         let start = decoded_powershell(&cfg.service_start_command_resolved().unwrap());
         let restart = decoded_powershell(&cfg.service_restart_command_resolved().unwrap());
         assert!(!start.contains("Stop-Process"));
+        assert!(start.contains("if ($agents.Count -gt 0) { if ($old) { exit 0 };"));
+        assert!(!start.contains("if ($agents.Count -gt 0) { exit 0 }"));
         assert!(restart.contains("CloseMainWindow()"));
         assert!(restart.contains("WaitForExit(1500)"));
         assert!(restart.contains("Stop-Process -Id $agent.ProcessId"));
@@ -1928,6 +1930,7 @@ done
             assert!(script.contains("'serve','--state-dir'"));
             assert!(script.contains("agent.endpoint"));
             assert!(script.contains("[0-9a-f]{64}"));
+            assert!(script.contains("$i -lt 100"));
             assert!(script.contains("$current -and $current -cne $old"));
             assert!(!script.contains("LastWriteTimeUtc"));
             assert!(script.contains("exit 44"));
@@ -1938,6 +1941,7 @@ done
             state_dir: format!(r"C:\{}", "a".repeat(MAX_PATH_LEN - 3)),
             ..cfg.clone()
         };
+        assert!(long.service_start_command_resolved().unwrap().len() < 8191);
         assert!(long.service_restart_command_resolved().unwrap().len() < 8191);
 
         let escaped = RemoteConfig {

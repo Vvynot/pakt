@@ -84,7 +84,12 @@ impl Analyzer {
             theme::control_row(ui);
             self.workspace_tabs(ui, ctx);
             let mut inline_mode_visible = false;
-            if show_topology_controls && ui.available_width() >= 420.0 {
+            let min_w = if (self.paged_map.options.related_only && has_active_filter) || count > 0 {
+                520.0
+            } else {
+                460.0
+            };
+            if show_topology_controls && ui.available_width() >= min_w {
                 inline_mode_visible = true;
                 ui.add_space(6.0);
                 self.topology_mode_segments(ui, ctx);

@@ -32,7 +32,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Condvar, Mutex,
+        mpsc, Arc, Mutex,
     },
 };
 #[cfg(target_os = "macos")]
@@ -850,13 +850,20 @@ impl ReaderWorker {
             if stop.load(Acquire) {
                 return;
             }
-            let result = cache.bind(spec).and_then(|reader| match reader {
+            let bound = cache.bind(spec);
+            if stop.load(Acquire) {
+                return;
+            }
+            let result = bound.and_then(|reader| match reader {
                 PagedReader::File {
                     history,
                     query,
                     through,
                     review,
                 } => match history.interruptible(&stop, || {
+                    if stop.load(Acquire) {
+                        return Err("视窗查询已取消".into());
+                    }
                     Ok(run(
                         PagedReader::File {
                             history,
@@ -877,10 +884,25 @@ impl ReaderWorker {
                 repaint.request_repaint();
             }
         });
-        *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(QueuedJob {
-            cancel: cancel.clone(),
-            run: job,
-        });
+        {
+            let mut slot = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(previous) = slot.replace(QueuedJob {
+                cancel: cancel.clone(),
+                run: job,
+            }) {
+                previous
+                    .cancel
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+            if let Some(running) = self
+                .running_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+            {
+                running.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
         if let Some(wake) = self.wake.as_ref() {
             if let Err(mpsc::TrySendError::Disconnected(_)) = wake.try_send(()) {
                 self.wake = None;
@@ -1803,6 +1825,18 @@ fn execute_interruptible(
         })
 }
 
+pub fn execute_with_cancel(
+    source: &LocalHistory,
+    sections: &[Section],
+    frames: u64,
+    request: &Request,
+    cancel_flag: &AtomicBool,
+    cancelled: impl Fn() -> bool + Sync,
+) -> Result<Data, Failure> {
+    execute_interruptible(source, sections, frames, request, cancel_flag, &cancelled)
+}
+
+#[allow(dead_code)]
 pub fn execute(
     source: &LocalHistory,
     sections: &[Section],
@@ -1813,33 +1847,8 @@ pub fn execute(
     if cancelled() {
         return Err(Failure::Failed("视窗查询已取消".into()));
     }
-    struct NotifyDone<'a>(&'a Mutex<bool>, &'a Condvar);
-    impl Drop for NotifyDone<'_> {
-        fn drop(&mut self) {
-            *self.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
-            self.1.notify_one();
-        }
-    }
     let cancel_flag = AtomicBool::new(false);
-    let done = Mutex::new(false);
-    let cv = Condvar::new();
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let mut finished = done.lock().unwrap_or_else(|e| e.into_inner());
-            while !*finished {
-                if cancelled() {
-                    cancel_flag.store(true, Ordering::Release);
-                    return;
-                }
-                let (guard, _) = cv
-                    .wait_timeout(finished, std::time::Duration::from_millis(5))
-                    .unwrap_or_else(|e| e.into_inner());
-                finished = guard;
-            }
-        });
-        let _guard = NotifyDone(&done, &cv);
-        execute_interruptible(source, sections, frames, request, &cancel_flag, &cancelled)
-    })
+    execute_interruptible(source, sections, frames, request, &cancel_flag, &cancelled)
 }
 
 #[cfg(test)]

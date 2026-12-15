@@ -41,8 +41,8 @@ body:
     id: version
     attributes:
       label: Pakt Version or Commit
-      description: Release tag (e.g. v0.21.13) or `git rev-parse --short HEAD`.
-      placeholder: "v0.21.13"
+      description: Release tag (e.g. v0.21.14) or `git rev-parse --short HEAD`.
+      placeholder: "v0.21.14"
     validations:
       required: true
 

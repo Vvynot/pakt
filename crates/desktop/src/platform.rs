@@ -493,8 +493,14 @@ pub(super) fn configure_fonts(
                 egui::FontData::from_static(include_bytes!(
                     "../assets/droid/DroidSansFallbackFull.ttf"
                 ))
+            })
+            .tweak(egui::FontTweak {
+                y_offset_factor: -0.03,
+                ..Default::default()
             });
-        fonts.font_data.insert("windows-cjk".into(),std::sync::Arc::new(cjk));
+        fonts
+            .font_data
+            .insert("windows-cjk".into(), std::sync::Arc::new(cjk));
         proportional.push("windows-cjk".into());
         fonts.families.entry(egui::FontFamily::Monospace).or_default().push("windows-cjk".into());
         let has_symbol = if let Some(data) = load_system_font(fonts_dir.join("seguisym.ttf"), 0) {

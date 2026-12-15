@@ -105,13 +105,13 @@ impl Analyzer {
             Self::metric_choice(ui);
             let gap = ui.spacing().item_spacing.x;
             let sections = if self.session.sections.len() > 1 {
-                62. + gap
+                78. + gap
             } else {
                 0.
             };
             let live = self.session.format() == "live" && self.view_is_appending();
             let primary_width = if live {
-                Self::follow_width(ui, self.is_actively_streaming())
+                Self::follow_width(ui, true)
             } else {
                 theme::control_width(ui, crate::i18n::t(lang, "Replay", "回放")).max(
                     theme::control_width(ui, crate::i18n::t(lang, "Pause", "暂停")),
@@ -178,7 +178,99 @@ impl Analyzer {
             self.follow_or_replay(ui, live, primary_width);
             self.selection_action(ui);
             self.bookmarks_menu(ui);
+            self.inline_protocol_legend(ui);
         });
+    }
+
+    fn inline_protocol_legend(&self, ui: &mut egui::Ui) {
+        const PROTOCOLS: [&str; 4] = ["TCP", "UDP", "ICMP", "ARP"];
+        let mut present = Vec::with_capacity(PROTOCOLS.len());
+        if let Some(provider) = self
+            .viewport_provider
+            .as_ref()
+            .filter(|provider| provider.is_local())
+        {
+            let mut counts = std::collections::BTreeMap::<&str, u64>::new();
+            if let Some(bins) = provider.overview.as_ref().or(provider.viewport.as_ref()) {
+                for (name, series) in bins.protocols.iter() {
+                    let total: u64 = series.iter().map(|&n| n as u64).sum();
+                    if total > 0 {
+                        *counts.entry(name.as_str()).or_default() += total;
+                    }
+                }
+            } else if let (Some(facets), _) = provider.protocol_facets_snapshot() {
+                for (name, frames, _) in facets {
+                    if *frames > 0 {
+                        *counts.entry(name.as_str()).or_default() += *frames;
+                    }
+                }
+            }
+            for name in PROTOCOLS {
+                if counts.get(name).copied().unwrap_or(0) > 0 {
+                    present.push(name);
+                }
+            }
+        } else if let Some(counts) = self.session.protocol_counts(self.session.active_section) {
+            for name in PROTOCOLS {
+                if counts.get(name).copied().unwrap_or(0) > 0 {
+                    present.push(name);
+                }
+            }
+        }
+        if present.is_empty() {
+            return;
+        }
+        let font = egui::FontId::proportional(11.0);
+        let item_gap = 10.0_f32;
+        let dot_r = 3.2_f32;
+        let dot_text_gap = 5.0_f32;
+        let galleys: Vec<_> = present
+            .iter()
+            .map(|&name| {
+                (
+                    name,
+                    protocol_color(name),
+                    ui.painter()
+                        .layout_no_wrap(name.to_owned(), font.clone(), theme::MUTED),
+                )
+            })
+            .collect();
+        let items_w: f32 = galleys
+            .iter()
+            .enumerate()
+            .map(|(i, (_, _, g))| {
+                (if i > 0 { item_gap } else { 0.0 }) + dot_r * 2.0 + dot_text_gap + g.size().x
+            })
+            .sum();
+        let leading_pad = 12.0_f32;
+        let total_w = leading_pad + items_w;
+        // Strictly render only inside idle trailing space so zoom/replay never shift or wrap.
+        if ui.available_size_before_wrap().x < total_w + 6.0 {
+            return;
+        }
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(total_w, theme::CONTROL_HEIGHT), egui::Sense::hover());
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        let painter = ui.painter();
+        let cy = rect.center().y;
+        painter.vline(
+            rect.left() + 3.0,
+            (cy - 7.0)..=(cy + 7.0),
+            Stroke::new(1.0_f32, theme::HAIRLINE),
+        );
+        let mut x = rect.left() + leading_pad;
+        for (i, (_, color, galley)) in galleys.into_iter().enumerate() {
+            if i > 0 {
+                x += item_gap;
+            }
+            painter.circle_filled(Pos2::new(x + dot_r, cy), dot_r, color);
+            x += dot_r * 2.0 + dot_text_gap;
+            let text_w = galley.size().x;
+            painter.galley(Pos2::new(x, cy - galley.size().y * 0.5), galley, theme::MUTED);
+            x += text_w;
+        }
     }
 
     fn metric_choice(ui: &mut egui::Ui) {
@@ -261,7 +353,8 @@ impl Analyzer {
                 }
             };
             theme::controls::combo("capture-section")
-                .width(62.0)
+                .width(78.0)
+                .truncate()
                 .selected_text(section_label(selected))
                 .show_ui(ui, |ui| {
                     for section in &self.session.sections {
@@ -330,6 +423,7 @@ impl Analyzer {
         if live {
             let both_following = self.follow_live && self.overview_context.is_none();
             let actively_capturing = self.is_actively_streaming();
+            let show_dot = actively_capturing || both_following;
             let label = if both_following {
                 crate::i18n::t(lang, "Follow Live", "跟随最新")
             } else {
@@ -338,21 +432,30 @@ impl Analyzer {
             let resp = ui
                 .scope(|ui| {
                     if both_following {
+                        let live_fill = Color32::from_rgb(235, 250, 245);
+                        let live_hover = Color32::from_rgb(220, 245, 237);
+                        let live_active = Color32::from_rgb(204, 238, 227);
                         let widgets = &mut ui.visuals_mut().widgets;
-                        widgets.inactive.weak_bg_fill = theme::SELECTION;
-                        widgets.inactive.bg_stroke = Stroke::new(1.0_f32, theme::ACCENT);
-                        widgets.hovered.weak_bg_fill = theme::SELECTION;
-                        widgets.hovered.bg_stroke = Stroke::new(1.0_f32, theme::ACCENT_STRONG);
+                        widgets.inactive.weak_bg_fill = live_fill;
+                        widgets.inactive.bg_fill = live_fill;
+                        widgets.inactive.bg_stroke =
+                            Stroke::new(1.0_f32, theme::with_alpha(TEAL, 115));
+                        widgets.hovered.weak_bg_fill = live_hover;
+                        widgets.hovered.bg_fill = live_hover;
+                        widgets.hovered.bg_stroke = Stroke::new(1.0_f32, TEAL);
+                        widgets.active.weak_bg_fill = live_active;
+                        widgets.active.bg_fill = live_active;
+                        widgets.active.bg_stroke = Stroke::new(1.0_f32, TEAL);
                     }
                     let text_color = if both_following {
-                        theme::ACCENT_STRONG
+                        TEAL
                     } else {
                         theme::INK
                     };
                     let mut job = egui::text::LayoutJob::default();
                     job.append(
                         label,
-                        if actively_capturing { 11.0 } else { 0.0 },
+                        if show_dot { 11.0 } else { 0.0 },
                         egui::TextFormat::simple(
                             egui::FontId::proportional(theme::CONTROL_TEXT_SIZE),
                             text_color,
@@ -374,26 +477,27 @@ impl Analyzer {
                         "主图和总览回到最新报文",
                     )
                 });
-            if actively_capturing {
+            if show_dot {
                 let reduced = reduce_workbench_motion(ui.ctx());
-                let pulse = if reduced {
+                let pulse = if reduced || !actively_capturing {
                     1.0_f32
                 } else {
                     let t = ui.input(|i| i.time) as f32;
                     0.45 + 0.55 * ((t * 3.5).sin() * 0.5 + 0.5)
                 };
+                let dot_base = if both_following { TEAL } else { theme::ACTIVE };
                 let dot_center = Pos2::new(resp.rect.left() + 8.0, resp.rect.center().y);
                 let halo_alpha = (pulse * 72.0).round().clamp(0.0, 255.0) as u8;
                 let core_alpha = (160.0 + pulse * 95.0).round().clamp(0.0, 255.0) as u8;
                 ui.painter().circle_filled(
                     dot_center,
                     4.8,
-                    theme::with_alpha(theme::ACTIVE, halo_alpha),
+                    theme::with_alpha(dot_base, halo_alpha),
                 );
                 ui.painter().circle_filled(
                     dot_center,
                     2.8,
-                    theme::with_alpha(theme::ACTIVE, core_alpha),
+                    theme::with_alpha(dot_base, core_alpha),
                 );
             }
             if resp.clicked() {

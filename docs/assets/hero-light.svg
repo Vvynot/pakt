@@ -158,7 +158,7 @@
     <g transform="translate(470, 256)">
       <rect width="86" height="28" rx="14" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
       <circle cx="15" cy="14" r="3.6" fill="#0891b2"/>
-      <text x="26" y="18.2" fill="#1f2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="500">v0.21.13</text>
+      <text x="26" y="18.2" fill="#1f2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="500">v0.21.14</text>
     </g>
   </g>
 

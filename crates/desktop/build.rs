@@ -1,5 +1,5 @@
 //! The Win32 shell loads the icon, manifest, and product version from the executable.
-//! Keep capture elevation separate from the normal offline launch.
+//! Release builds embed `requireAdministrator`; debug/test builds embed `asInvoker`.
 use std::{env, ffi::OsString, fs, path::PathBuf, process::Command};
 
 fn parse_sdk_version(name: &str) -> Vec<u32> {
@@ -61,19 +61,32 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/ProtocolAnalyzer.rc");
     println!("cargo:rerun-if-changed=assets/ProtocolAnalyzer.ico");
     println!("cargo:rerun-if-changed=assets/ProtocolAnalyzer.manifest");
+    println!("cargo:rerun-if-changed=assets/ProtocolAnalyzer.dev.manifest");
     println!("cargo:rerun-if-env-changed=WINDRES");
     println!("cargo:rerun-if-env-changed=RC");
+    println!("cargo:rerun-if-env-changed=PROFILE");
+    println!("cargo:rerun-if-env-changed=PAKT_WIN_EXECUTION_LEVEL");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+
+    let require_admin = match env::var("PAKT_WIN_EXECUTION_LEVEL")
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
+        Some(level) => level == "requireAdministrator",
+        None => env::var("PROFILE").as_deref() == Ok("release"),
+    };
 
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let (mut command, resource) = if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         let path = out.join("app.res");
         let mut rc = Command::new(resolve_msvc_rc());
-        rc.args(["/nologo", "/c65001", "/fo"])
-            .arg(&path)
-            .arg("ProtocolAnalyzer.rc");
+        rc.args(["/nologo", "/c65001"]);
+        if require_admin {
+            rc.arg("/DPAKT_REQUIRE_ADMIN");
+        }
+        rc.arg("/fo").arg(&path).arg("ProtocolAnalyzer.rc");
         (rc, path)
     } else {
         let path = out.join("app.o");
@@ -82,8 +95,11 @@ fn main() {
             _ => "windres",
         };
         let mut rc = Command::new(env::var_os("WINDRES").unwrap_or_else(|| default.into()));
-        rc.args(["-c", "65001", "-O", "coff", "-i", "ProtocolAnalyzer.rc", "-o"])
-            .arg(&path);
+        rc.args(["-c", "65001", "-O", "coff"]);
+        if require_admin {
+            rc.arg("-DPAKT_REQUIRE_ADMIN");
+        }
+        rc.args(["-i", "ProtocolAnalyzer.rc", "-o"]).arg(&path);
         (rc, path)
     };
     match command.current_dir("assets").status() {

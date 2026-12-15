@@ -2,7 +2,7 @@
 use super::*;
 use eframe::egui::emath::GuiRounding;
 
-const RAIL_MIN: f32 = 42.;
+const RAIL_MIN: f32 = 36.;
 const RAIL_MAX: f32 = 104.;
 const STEP_WIDTH: f32 = theme::COMPACT_HEIGHT;
 const STEP_GAP: f32 = 2.;
@@ -277,8 +277,27 @@ impl Analyzer {
                         Vec2::new(duration_slot_width, theme::CONTROL_HEIGHT),
                         egui::Sense::click(),
                     );
-                    if chip_resp.hovered() {
-                        ui.painter().rect_filled(chip_rect, 4.0, theme::ROLL_OVER);
+                    let chip_fill = if chip_resp.is_pointer_button_down_on() {
+                        theme::SELECTION
+                    } else if chip_resp.hovered() {
+                        theme::ROLL_OVER
+                    } else {
+                        theme::CANVAS
+                    };
+                    let chip_border = if chip_resp.hovered() || chip_resp.has_focus() {
+                        theme::with_alpha(theme::ACCENT, 140)
+                    } else {
+                        theme::HAIRLINE
+                    };
+                    ui.painter().rect(
+                        chip_rect,
+                        6.0,
+                        chip_fill,
+                        Stroke::new(1.0_f32, chip_border),
+                        egui::StrokeKind::Inside,
+                    );
+                    if chip_resp.has_focus() {
+                        theme::focus(ui.painter(), chip_rect);
                     }
                     theme::line(
                         ui.painter(),

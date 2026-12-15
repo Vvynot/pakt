@@ -183,11 +183,21 @@ impl Analyzer {
                                         ))
                                         .frame(false),
                                     )
-                                    .on_hover_text(crate::i18n::tr(
-                                        ui.ctx(),
-                                        "Reset to 110%",
-                                        "恢复到 110%",
-                                    ));
+                                    .on_hover_text(
+                                        if crate::i18n::current(ui.ctx())
+                                            == crate::i18n::Language::En
+                                        {
+                                            format!(
+                                                "Reset to {}%",
+                                                workbench_preferences::DEFAULT_INTERFACE_SCALE
+                                            )
+                                        } else {
+                                            format!(
+                                                "恢复默认 {}%",
+                                                workbench_preferences::DEFAULT_INTERFACE_SCALE
+                                            )
+                                        },
+                                    );
                                 if reset.clicked() {
                                     prefs.value.interface_scale =
                                         workbench_preferences::DEFAULT_INTERFACE_SCALE;
@@ -659,7 +669,9 @@ impl Analyzer {
                                                 "Leave empty to capture all packets",
                                                 "留空采集全部报文",
                                             ))
-                                            .desired_width(ui.available_width().min(300.0)),
+                                            .desired_width(theme::metrics::field_width(
+                                                ui.available_width().min(300.0),
+                                            )),
                                     );
                                     field.widget_info(|| {
                                         egui::WidgetInfo::labeled(
@@ -692,7 +704,9 @@ impl Analyzer {
                                             .field(&mut unsupported)
                                             .id_source("capture-bpf")
                                             .hint_text(unsupported_msg)
-                                            .desired_width(ui.available_width().min(300.0)),
+                                            .desired_width(theme::metrics::field_width(
+                                                ui.available_width().min(300.0),
+                                            )),
                                     );
                                     field.widget_info(|| {
                                         egui::WidgetInfo::labeled(

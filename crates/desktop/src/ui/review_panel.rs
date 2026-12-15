@@ -21,9 +21,13 @@ fn stamp(ns: i128) -> String {
 fn amount(bytes: u64) -> String {
     Analyzer::format_paged_bytes(bytes)
 }
-fn elapsed(ns: u64) -> String {
+fn elapsed_localized(lang: crate::i18n::Language, ns: u64) -> String {
     if ns >= 1_000_000_000 {
-        format!("{:.2} 秒", ns as f64 / 1e9)
+        if lang.is_en() {
+            format!("{:.2} s", ns as f64 / 1e9)
+        } else {
+            format!("{:.2} 秒", ns as f64 / 1e9)
+        }
     } else if ns >= 1_000_000 {
         format!("{:.2} ms", ns as f64 / 1e6)
     } else if ns >= 1000 {
@@ -43,6 +47,14 @@ fn tag(kind: Kind) -> &'static str {
         Kind::Other => "协议",
         Kind::Checksum => "校验和",
         Kind::Truncated | Kind::Malformed => "采集",
+    }
+}
+fn tag_localized(lang: crate::i18n::Language, kind: Kind) -> &'static str {
+    match kind {
+        Kind::Other => crate::i18n::t(lang, "Protocol", "协议"),
+        Kind::Checksum => crate::i18n::t(lang, "Checksum", "校验和"),
+        Kind::Truncated | Kind::Malformed => crate::i18n::t(lang, "Capture", "采集"),
+        _ => tag(kind),
     }
 }
 pub(super) fn draw(
@@ -85,7 +97,8 @@ pub(super) fn draw(
         theme::controls::compact_row(ui);
         ui.spacing_mut().item_spacing.x = theme::CONTROL_GAP;
         crate::theme::controls::combo("diagnostic-range")
-            .width(124.)
+            .width(142.)
+            .truncate()
             .selected_text(label)
             .show_ui(ui, |ui| {
                 for (wide, name) in [
@@ -207,7 +220,7 @@ pub(super) fn draw(
             Tab::Exchanges if c.dns_pairs > 0 => format!(
                 "{} DNS pairs  ·  avg {}  ·  {} TCP handshakes",
                 c.dns_pairs,
-                elapsed(c.dns_total_ns / c.dns_pairs),
+                elapsed_localized(lang, c.dns_total_ns / c.dns_pairs),
                 c.tcp_handshakes
             ),
             Tab::Exchanges => format!("{} TCP handshakes", c.tcp_handshakes),
@@ -235,7 +248,7 @@ pub(super) fn draw(
             Tab::Exchanges if c.dns_pairs > 0 => format!(
                 "{} 次 DNS 配对  ·  平均 {}  ·  {} 次 TCP 握手",
                 c.dns_pairs,
-                elapsed(c.dns_total_ns / c.dns_pairs),
+                elapsed_localized(lang, c.dns_total_ns / c.dns_pairs),
                 c.tcp_handshakes
             ),
             Tab::Exchanges => format!("{} 次 TCP 握手", c.tcp_handshakes),
@@ -515,8 +528,8 @@ fn pair(ui: &mut Ui, rect: Rect, label: &str, bottom: &str, align: Align) {
         )
     }
 }
-fn badge(ui: &Ui, rect: Rect, s: &str) {
-    let c = protocol_color(s);
+fn badge(ui: &Ui, rect: Rect, color_key: &str, s: &str) {
+    let c = protocol_color(color_key);
     let painter = ui.painter();
     let font = FontId::proportional(11.0);
     let galley = painter.layout_no_wrap(s.to_owned(), font.clone(), c);
@@ -566,6 +579,7 @@ fn evidence(
     if frames.is_empty() {
         return None;
     }
+    let lang = crate::i18n::current(ui.ctx());
     let mut action = None;
     let cell = rect.width() / frames.len() as f32;
     for (slot, &frame) in frames.iter().enumerate() {
@@ -577,7 +591,10 @@ fn evidence(
             Sense::click(),
         );
         ui.skip_ahead_auto_ids(1);
-        let title = labels.get(slot).copied().unwrap_or("原始帧");
+        let title = labels
+            .get(slot)
+            .copied()
+            .unwrap_or(crate::i18n::t(lang, "Frame", "原始帧"));
         let s = format!("#{frame}");
         let is_selected = selected == Some(frame);
         let (chip_fill, chip_stroke) = if is_selected {
@@ -598,7 +615,12 @@ fn evidence(
         };
         ui.painter()
             .rect(item, 6.0, chip_fill, chip_stroke, egui::StrokeKind::Inside);
-        describe(ui, &r, &format!("打开{title}，第 {frame} 帧"));
+        let access_name = if lang.is_en() {
+            format!("Open {title}, frame #{frame}")
+        } else {
+            format!("打开{title}，第 {frame} 帧")
+        };
+        describe(ui, &r, &access_name);
         let mut top = item;
         top.max.y = item.center().y;
         let mut bottom = item;
@@ -619,8 +641,13 @@ fn evidence(
             theme::ACCENT_STRONG,
             Align::Center,
         );
+        let hover_text = if lang.is_en() {
+            format!("Inspect {title} {s}")
+        } else {
+            format!("查看{title} {s}")
+        };
         if r.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!("查看{title} {s}"))
+            .on_hover_text(hover_text)
             .clicked()
         {
             action = Some(Action::Find(frame))
@@ -629,6 +656,7 @@ fn evidence(
     action
 }
 fn flow_row(ui: &mut Ui, f: &Flow, selected: Option<u64>, h: f32, compact: bool) -> Option<Action> {
+    let lang = crate::i18n::current(ui.ctx());
     let mut frames = vec![f.first];
     if f.last != f.first {
         frames.push(f.last)
@@ -636,7 +664,7 @@ fn flow_row(ui: &mut Ui, f: &Flow, selected: Option<u64>, h: f32, compact: bool)
     let rect = background(ui, h, selected.is_some_and(|n| frames.contains(&n)));
     let key = f.key;
     let area = slice(rect, rect.left(), rect.left() + 64.);
-    badge(ui, area, key.protocol.label());
+    badge(ui, area, key.protocol.label(), key.protocol.label());
     let short = rect.width() < 600.;
     let right = slice(
         rect,
@@ -710,30 +738,54 @@ fn flow_row(ui: &mut Ui, f: &Flow, selected: Option<u64>, h: f32, compact: bool)
     }
     let mut notes = vec![];
     if f.multiple_names {
-        notes.push("多个主机名".into())
+        notes.push(crate::i18n::t(lang, "Multiple hosts", "多个主机名").into())
     } else if !f.name.is_empty() {
         notes.push(f.name.clone())
     }
     if f.handshakes > 1 {
-        notes.push(format!("{} 次握手", f.handshakes))
+        notes.push(if lang.is_en() {
+            format!("{} handshakes", f.handshakes)
+        } else {
+            format!("{} 次握手", f.handshakes)
+        })
     }
     if let Some(n) = f.handshake_ns {
-        notes.push(format!("握手 {}", elapsed(n)))
+        notes.push(if lang.is_en() {
+            format!("Handshake {}", elapsed_localized(lang, n))
+        } else {
+            format!("握手 {}", elapsed_localized(lang, n))
+        })
     } else if f.handshake.is_some() {
-        notes.push("已见握手".into())
+        notes.push(crate::i18n::t(lang, "Handshake seen", "已见握手").into())
     }
     if f.repeats > 0 {
-        notes.push(format!("疑似重传 {}", f.repeats))
+        notes.push(if lang.is_en() {
+            format!("retrans {}", f.repeats)
+        } else {
+            format!("疑似重传 {}", f.repeats)
+        })
     }
     if f.resets > 0 {
-        notes.push(format!("重置 {}", f.resets))
+        notes.push(if lang.is_en() {
+            format!("RST {}", f.resets)
+        } else {
+            format!("重置 {}", f.resets)
+        })
     }
     if f.zero_window > 0 {
-        notes.push(format!("零窗口 {}", f.zero_window))
+        notes.push(if lang.is_en() {
+            format!("zero-win {}", f.zero_window)
+        } else {
+            format!("零窗口 {}", f.zero_window)
+        })
     }
     let title = format!("{}   ↔   {}", key.a, key.b);
     let direction = if key.a == key.b {
-        format!("同端点  {}", amount(f.volume()))
+        format!(
+            "{}  {}",
+            crate::i18n::t(lang, "Same endpoint", "同端点"),
+            amount(f.volume())
+        )
     } else {
         format!("→ {}   ← {}", amount(f.bytes[0]), amount(f.bytes[1]))
     };
@@ -744,54 +796,84 @@ fn flow_row(ui: &mut Ui, f: &Flow, selected: Option<u64>, h: f32, compact: bool)
         notes.insert(0, format!("VLAN {vlan}"))
     }
     if notes.is_empty() {
-        notes.push(format!("{} 帧  →     {} 帧  ←", f.packets[0], f.packets[1]));
+        notes.push(if lang.is_en() {
+            format!("{} frames →     {} frames ←", f.packets[0], f.packets[1])
+        } else {
+            format!("{} 帧  →     {} 帧  ←", f.packets[0], f.packets[1])
+        });
     }
     let summary = notes.join("    ");
     pair(ui, body, &title, &summary, Align::Min);
-    pair(
-        ui,
-        size,
-        &amount(f.volume()),
-        &format!("{} 帧", theme::grouped_u64(f.frames())),
-        Align::Max,
-    );
+    let frame_count = if lang.is_en() {
+        format!("{} frames", theme::grouped_u64(f.frames()))
+    } else {
+        format!("{} 帧", theme::grouped_u64(f.frames()))
+    };
+    pair(ui, size, &amount(f.volume()), &frame_count, Align::Max);
     let r = ui.interact(
         slice(rect, rect.left(), right.left()),
         ui.next_auto_id().with(("review-flow", f.first)),
         Sense::click(),
     );
     ui.skip_ahead_auto_ids(1);
-    describe(ui, &r, &format!("筛选双向报文，{title}"));
-    let r = r
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(format!(
+    let flow_access = if lang.is_en() {
+        format!("Filter bidirectional packets, {title}")
+    } else {
+        format!("筛选双向报文，{title}")
+    };
+    describe(ui, &r, &flow_access);
+    let flow_hover = if lang.is_en() {
+        format!(
+            "{title}  ·  Interface {}\n{summary}\nView bidirectional packets",
+            key.interface
+        )
+    } else {
+        format!(
             "{title}  ·  接口 {}\n{summary}\n查看双向报文",
             key.interface
-        ));
+        )
+    };
+    let r = r
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(flow_hover);
     let mut action = r.clicked().then_some(Action::Filter(key));
     r.context_menu(|ui| {
-        if ui.add(theme::controls::menu_item("查看双向报文")).clicked() {
+        if ui
+            .add(theme::controls::menu_item(crate::i18n::t(
+                lang,
+                "View Bidirectional",
+                "查看双向报文",
+            )))
+            .clicked()
+        {
             action = Some(Action::Filter(key));
             ui.close_menu()
         }
-        if ui.add(theme::controls::menu_item("固定为轨道")).clicked() {
+        if ui
+            .add(theme::controls::menu_item(crate::i18n::t(
+                lang,
+                "Pin Track",
+                "固定为轨道",
+            )))
+            .clicked()
+        {
             action = Some(Action::Pin(key));
             ui.close_menu()
         }
     });
 
-    evidence(
-        ui,
-        right,
-        &frames,
-        selected,
-        if f.first == f.last {
-            &["原始帧"]
+    let frame_labels: &[&str] = if f.first == f.last {
+        if lang.is_en() {
+            &["Frame"]
         } else {
-            &["首帧", "末帧"]
-        },
-    )
-    .or(action)
+            &["原始帧"]
+        }
+    } else if lang.is_en() {
+        &["First", "Last"]
+    } else {
+        &["首帧", "末帧"]
+    };
+    evidence(ui, right, &frames, selected, frame_labels).or(action)
 }
 fn event_row(
     ui: &mut Ui,
@@ -800,28 +882,30 @@ fn event_row(
     h: f32,
     compact: bool,
 ) -> Option<Action> {
+    let lang = crate::i18n::current(ui.ctx());
     let rect = background(ui, h, selected.is_some_and(|n| e.frames.contains(&n)));
     let area = slice(
         rect,
         rect.left(),
         rect.left() + if compact { 68. } else { 82. },
     );
-    badge(ui, area, tag(e.kind));
+    badge(ui, area, tag(e.kind), tag_localized(lang, e.kind));
     let width = (if compact { 231.0_f32 } else { 292. }).min(rect.width() * 0.48);
     let right = slice(rect, rect.right() - width, rect.right());
     let body = slice(rect, area.right(), right.left() - 8.);
-    let duration = e.elapsed_ns.map(elapsed);
+    let duration = e.elapsed_ns.map(|ns| elapsed_localized(lang, ns));
     let time = if body.width() > 250. { 102. } else { 0. };
     let headline = e
         .summary
         .strip_prefix(tag(e.kind))
+        .or_else(|| e.summary.strip_prefix(tag_localized(lang, e.kind)))
         .and_then(|s| s.strip_prefix(" · "))
         .unwrap_or(&e.summary);
     let timing = match e.kind {
-        Kind::Handshake => "握手耗时",
-        Kind::Http => "请求至响应",
-        Kind::Dns | Kind::Icmp | Kind::Arp => "请求至应答",
-        _ => "相隔",
+        Kind::Handshake => crate::i18n::t(lang, "Handshake", "握手耗时"),
+        Kind::Http => crate::i18n::t(lang, "Req → Resp", "请求至响应"),
+        Kind::Dns | Kind::Icmp | Kind::Arp => crate::i18n::t(lang, "Req → Reply", "请求至应答"),
+        _ => crate::i18n::t(lang, "Interval", "相隔"),
     };
     let note = if time == 0. && duration.is_some() {
         format!(
@@ -863,7 +947,12 @@ fn event_row(
     );
     ui.skip_ahead_auto_ids(1);
     if let Some(frame) = first_frame {
-        describe(ui, &hover, &format!("打开{}，第 {frame} 帧", e.summary));
+        let access_name = if lang.is_en() {
+            format!("Open {}, frame #{frame}", e.summary)
+        } else {
+            format!("打开{}，第 {frame} 帧", e.summary)
+        };
+        describe(ui, &hover, &access_name);
     }
     let hover = if first_frame.is_some() {
         hover.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -883,9 +972,27 @@ fn event_row(
         .map(Action::Find);
     let labels: &[&str] = match (e.kind, e.frames.len()) {
         (Kind::Handshake, 3) => &["SYN", "SYN-ACK", "ACK"],
-        (Kind::Dns | Kind::Http | Kind::Arp | Kind::Icmp, 2) => &["请求", "应答"],
-        (Kind::Retransmit | Kind::ChangedMac, 2) => &["此前", "本次"],
-        _ => &["原始帧"],
+        (Kind::Dns | Kind::Http | Kind::Arp | Kind::Icmp, 2) => {
+            if lang.is_en() {
+                &["Req", "Resp"]
+            } else {
+                &["请求", "应答"]
+            }
+        }
+        (Kind::Retransmit | Kind::ChangedMac, 2) => {
+            if lang.is_en() {
+                &["Prev", "Curr"]
+            } else {
+                &["此前", "本次"]
+            }
+        }
+        _ => {
+            if lang.is_en() {
+                &["Frame"]
+            } else {
+                &["原始帧"]
+            }
+        }
     };
     evidence(ui, right, &e.frames, selected, labels).or(first)
 }

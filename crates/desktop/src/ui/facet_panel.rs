@@ -224,11 +224,13 @@ pub(super) fn field_header(ui: &mut Ui, state: &mut State, field: Field, searcha
     let lang = crate::i18n::current(ui.ctx());
     let width = ui.available_width();
     let show_count = !searchable || width >= 222.;
-    let mut row = bar::CompactBar::new(
-        ui,
-        ("option-header", field),
-        if show_count { 48. } else { 0. },
-    );
+    let frames_label = crate::i18n::t(lang, "Frames", "帧数");
+    let count_width = if show_count {
+        bar::text_width(ui, frames_label).max(48.0) + 12.0
+    } else {
+        0.0
+    };
+    let mut row = bar::CompactBar::new(ui, ("option-header", field), count_width);
     let label = |t: &str| {
         RichText::new(t)
             .size(theme::CAPTION_TEXT_SIZE)
@@ -238,7 +240,7 @@ pub(super) fn field_header(ui: &mut Ui, state: &mut State, field: Field, searcha
         row.trailing
             .with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(7.0);
-                ui.label(label(crate::i18n::t(lang, "Frames", "帧数")));
+                ui.label(label(frames_label));
             });
     }
     row.leading.label(label(field.label_localized(lang)));

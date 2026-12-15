@@ -57,7 +57,9 @@ https://github.com/Vvynot/pakt
 Quick Start (English)
 ========================================================================
 1. Extract the entire Pakt folder and double-click Pakt.exe.
-   Offline packet & topology analysis requires no administrator privileges.
+   Pakt.exe requests Administrator elevation (UAC) automatically on launch
+   so local live packet capture works out of the box. For unprivileged
+   offline CLI workflows, use .\\tools\\pakt-cli.exe.
 2. Open examples\\Network Lab.pcapng from the top-left File menu, or drag
    and drop it onto Pakt.exe.
    - This synthetic 60s / 14,240-frame demo includes process attribution.
@@ -69,22 +71,25 @@ Quick Start (English)
    - Pakt stays in the bottom-right notification area by default:
      left-click to reopen the workbench; right-click to Open, Stop Capture,
      or Quit Pakt. Configure tray and idle-close behavior in Settings -> General.
-4. Local Live Capture (Optional)
-   - Close any unprivileged window, right-click Pakt.exe, and choose
-     "Run as administrator".
+4. Local Live Capture
+   - Pakt.exe launches elevated (UAC) automatically, so live local capture
+     works out of the box without restarting as administrator.
    - Choose an interface under Settings -> Capture & Storage (IPv4 socket or
      Windows Packet Monitor when supported), then click Start Capture.
    - Neither capture backend installs drivers or stops other system captures.
 5. Remote SSH Capture & CLI Tools
    - Configure remote hosts in Settings -> Remote (uses system OpenSSH).
-   - CLI example in PowerShell from this folder:
+   - .\\tools\\pakt-cli.exe remains unprivileged for offline CLI workflows.
+     CLI example in PowerShell from this folder:
        .\\tools\\pakt-cli.exe analyze .\\examples\\demo_traffic.pcap
    - Remote capture agent binary is bundled at .\\tools\\pakt-agent.exe.
 
 ========================================================================
 快速开始（中文）
 ========================================================================
-1. 请先解压整个 Pakt 文件夹，再双击运行 Pakt.exe。离线分析无需管理员权限。
+1. 请先解压整个 Pakt 文件夹，再双击运行 Pakt.exe。
+   Pakt.exe 启动时会自动请求管理员权限（UAC），以便开箱即用进行本机实时采集；
+   .\\tools\\pakt-cli.exe 保持普通用户权限，适用于离线命令行分析流程。
 2. 从左上角菜单打开 examples\\Network Lab.pcapng，或直接将其拖到 Pakt.exe 上。
    - 打开后，左上角的文件名就是文档菜单，可切换文件、另存抓包或导出报告。
    - 该演示包含 60 秒、14,240 帧合成流量及应用归属（普通 PCAP 通常不含进程信息）。
@@ -94,14 +99,14 @@ Quick Start (English)
 3. 设置与系统托盘
    - 默认常驻右下角系统托盘：左键单击打开工作台，右键菜单可选择「打开工作台」
      「停止采集」「退出 Pakt」。可在「设置 → 通用」调整托盘与关闭窗口行为。
-4. 本机实时采集（可选）
-   - 关闭普通权限窗口，右键 Pakt.exe 选择「以管理员身份运行」。
+4. 本机实时采集
+   - Pakt.exe 启动时已通过 UAC 自动获取管理员权限，无需手动右键以管理员重启。
    - 在「设置 → 采集与存储」选择网卡（IPv4 方式仅含 IP 层；支持独立 Packet
      Monitor 的系统可选以太网接口），回到「本机」点击「开始采集」。
    - 两种方式均不安装驱动，也不会停止其他程序正在使用的系统抓包会话。
 5. 远端采集与命令行
    - 在「设置 → 远端」配置 SSH 主机与 Agent 路径（依赖系统 OpenSSH）。
-   - PowerShell 命令行分析样例：
+   - .\\tools\\pakt-cli.exe 保持普通用户权限运行离线命令行工作流，PowerShell 样例：
        .\\tools\\pakt-cli.exe analyze .\\examples\\demo_traffic.pcap
 
 ========================================================================
@@ -137,6 +142,8 @@ def check_pe(exe, gui=False, file_version=FILE_VERSION):
             raise ValueError(f"missing Windows icon/version resource ({file_version})")
         if b"PerMonitorV2" not in data:
             raise ValueError("missing embedded PerMonitorV2 Windows manifest")
+        if b"requireAdministrator" not in data:
+            raise ValueError("missing embedded requireAdministrator Windows manifest")
 
 
 def notices(target, offline=False):

@@ -111,7 +111,7 @@ impl Remote {
             }
             return;
         }
-        let width = ui.available_width().min(if lang.is_en() { 226.0 } else { 190.0 });
+        let width = ui.available_width().min(if lang.is_en() { 244.0 } else { 190.0 });
         ui.allocate_ui_with_layout(
             egui::vec2(width, ui.spacing().interact_size.y),
             egui::Layout::left_to_right(egui::Align::Center),
@@ -122,8 +122,13 @@ impl Remote {
                             && self.pending_start.is_none()
                             && self.profile.is_standard()
                             && !self.one_click;
+                        let combo_width = if crate::i18n::is_en(ui.ctx()) {
+                            96.0
+                        } else {
+                            78.0
+                        };
                         ui.add_enabled_ui(enabled, |ui| {
-                            ui.set_max_width(78.0);
+                            ui.set_max_width(combo_width);
                             theme::controls::combo("remote_top_interface")
                                 .truncate()
                                 .selected_text(if self.interface.is_empty() {
@@ -131,7 +136,7 @@ impl Remote {
                                 } else {
                                     &self.interface
                                 })
-                                .width(78.0)
+                                .width(combo_width)
                                 .show_ui(ui, |ui| {
                                     for item in &self.interfaces {
                                         if let Some(name) = item["name"].as_str() {

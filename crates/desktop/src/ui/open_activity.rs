@@ -43,14 +43,16 @@ impl Opening {
         // Index building does not need a spinning 60 Hz workspace. The worker
         // also wakes the UI immediately when its reply is ready.
         ui.ctx().request_repaint_after(Duration::from_millis(150));
+        let lang = crate::i18n::current(ui.ctx());
         let cancelled = self.progress.is_cancelled();
-        let activity = activity(self.progress.phase(), cancelled);
+        let activity = activity_localized(lang, self.progress.phase(), cancelled);
         if !footer {
             ui.add(Label::new(RichText::new(&self.name).color(theme::INK).size(21.)).truncate())
                 .on_hover_text(&self.name);
             ui.add_space(16.);
         }
-        let end = bar::action_width(ui, "取消");
+        let cancel_label = crate::i18n::t(lang, "Cancel", "取消");
+        let end = bar::action_width(ui, cancel_label);
         let mut row = bar::CompactBar::sized(ui, "open-progress", end, Size::Compact);
         let zone = &mut row.leading;
         zone.spacing_mut().item_spacing.x = bar::GAP;
@@ -63,8 +65,8 @@ impl Opening {
         bar::caption_slot(zone, main_width, &activity.label, false)
             .on_hover_text(format!("{}\n{}", self.name, activity.label));
         bar::caption_slot(zone, meter, &activity.readout, true);
-        if bar::action(&mut row.trailing, "取消", !cancelled)
-            .on_hover_text("取消打开  Esc")
+        if bar::action(&mut row.trailing, cancel_label, !cancelled)
+            .on_hover_text(crate::i18n::t(lang, "Cancel opening  Esc", "取消打开  Esc"))
             .clicked()
         {
             self.progress.cancel();
@@ -102,11 +104,20 @@ fn shutdown_grace(phase: ImportPhase) -> Duration {
     }
 }
 
+#[cfg(test)]
 fn activity(phase: ImportPhase, cancelled: bool) -> Activity {
+    activity_localized(crate::i18n::Language::ZhCn, phase, cancelled)
+}
+
+fn activity_localized(
+    lang: crate::i18n::Language,
+    phase: ImportPhase,
+    cancelled: bool,
+) -> Activity {
     use ImportPhase::*;
     if cancelled {
         return Activity {
-            label: "正在取消…".into(),
+            label: crate::i18n::t(lang, "Cancelling…", "正在取消…").into(),
             ..Activity::default()
         };
     }
@@ -131,24 +142,50 @@ fn activity(phase: ImportPhase, cancelled: bool) -> Activity {
         }
     };
     let (stage, readout) = match phase {
-        Preparing => ("正在打开录制…", ""),
-        WaitingForCache => ("正在等待其他文件完成索引…", ""),
-        Copying { bytes, total } => return measured("正在复制录制".into(), bytes, total),
+        Preparing => (crate::i18n::t(lang, "Opening recording…", "正在打开录制…"), ""),
+        WaitingForCache => (
+            crate::i18n::t(
+                lang,
+                "Waiting for another file to finish indexing…",
+                "正在等待其他文件完成索引…",
+            ),
+            "",
+        ),
+        Copying { bytes, total } => {
+            return measured(
+                crate::i18n::t(lang, "Copying recording", "正在复制录制").into(),
+                bytes,
+                total,
+            )
+        }
         Reading {
             frames,
             bytes,
             total,
         } => {
-            return measured(
-                format!("已读 {} 帧", theme::grouped_u64(frames)),
-                bytes,
-                total,
-            );
+            let label = if lang.is_en() {
+                format!("Read {} frames", theme::grouped_u64(frames))
+            } else {
+                format!("已读 {} 帧", theme::grouped_u64(frames))
+            };
+            return measured(label, bytes, total);
         }
-        Addresses => ("正在整理地址索引", "1/3"),
-        Time => ("正在整理时间索引", "2/3"),
-        Protocol => ("正在整理协议索引", "3/3"),
-        Verifying => ("正在核对录制…", ""),
+        Addresses => (
+            crate::i18n::t(lang, "Building address index", "正在整理地址索引"),
+            "1/3",
+        ),
+        Time => (
+            crate::i18n::t(lang, "Building time index", "正在整理时间索引"),
+            "2/3",
+        ),
+        Protocol => (
+            crate::i18n::t(lang, "Building protocol index", "正在整理协议索引"),
+            "3/3",
+        ),
+        Verifying => (
+            crate::i18n::t(lang, "Verifying recording…", "正在核对录制…"),
+            "",
+        ),
     };
     Activity {
         label: stage.into(),

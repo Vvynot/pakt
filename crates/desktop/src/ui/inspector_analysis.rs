@@ -115,6 +115,10 @@ impl AnalysisRow {
     }
 
     fn inspector_secondary(&self, offset: u64) -> String {
+        self.inspector_secondary_localized(crate::i18n::Language::ZhCn, offset)
+    }
+
+    fn inspector_secondary_localized(&self, lang: crate::i18n::Language, offset: u64) -> String {
         match (&self.payload.id, &self.presentation) {
             (ObjectId::Transaction(_, "HTTP", _), _) => {
                 let frames = self
@@ -129,19 +133,34 @@ impl AnalysisRow {
             (ObjectId::Transaction(id, "TLS", _), RowPresentation::Transaction { status, .. })
                 if offset != 0 =>
             {
-                format!("报文 #{} · {status}", display_frame_number(*id, offset))
+                if lang.is_en() {
+                    format!("Packet #{} · {status}", display_frame_number(*id, offset))
+                } else {
+                    format!("报文 #{} · {status}", display_frame_number(*id, offset))
+                }
             }
             (ObjectId::Diagnostic(id, ..), RowPresentation::Diagnostic { context, .. }) => {
-                diagnostic_frame_label(display_frame_number(*id, offset), context.as_deref())
+                diagnostic_frame_label_localized(
+                    lang,
+                    display_frame_number(*id, offset),
+                    context.as_deref(),
+                )
             }
             (
                 ObjectId::Transaction(id, _, _),
                 RowPresentation::Transaction { object, status, .. },
             ) if offset != 0 => {
-                format!(
-                    "报文 #{} · {object} · {status}",
-                    display_frame_number(*id, offset)
-                )
+                if lang.is_en() {
+                    format!(
+                        "Packet #{} · {object} · {status}",
+                        display_frame_number(*id, offset)
+                    )
+                } else {
+                    format!(
+                        "报文 #{} · {object} · {status}",
+                        display_frame_number(*id, offset)
+                    )
+                }
             }
             _ => self.secondary.clone(),
         }
@@ -179,11 +198,17 @@ enum DiagnosticSeverity {
 }
 
 impl DiagnosticSeverity {
-    fn badge(self) -> (&'static str, Color32) {
+    fn badge_localized(self, lang: crate::i18n::Language) -> (&'static str, Color32) {
         match self {
-            Self::Anomaly => ("异常", theme::ERROR),
-            Self::CaptureQuality => ("捕获质量", theme::ALERT),
-            Self::InsufficientEvidence => ("证据不足", theme::MUTED),
+            Self::Anomaly => (crate::i18n::t(lang, "Error", "异常"), theme::ERROR),
+            Self::CaptureQuality => (
+                crate::i18n::t(lang, "Capture Quality", "捕获质量"),
+                theme::ALERT,
+            ),
+            Self::InsufficientEvidence => (
+                crate::i18n::t(lang, "Limited Evidence", "证据不足"),
+                theme::MUTED,
+            ),
         }
     }
 }
@@ -1707,7 +1732,14 @@ struct AnalysisSelection {
 
 const WIDE_ANALYSIS: f32 = 760.0;
 const RESULT_GUTTER: f32 = 14.0;
-const FILTER_CONNECTION_HINT: &str = "按此连接的协议、双向端点及采集接口筛选报文";
+
+fn filter_connection_hint(lang: crate::i18n::Language) -> &'static str {
+    crate::i18n::t(
+        lang,
+        "Filter packets by this flow's protocol, bidirectional endpoints, and capture interface",
+        "按此连接的协议、双向端点及采集接口筛选报文",
+    )
+}
 
 #[derive(PartialEq, Eq)]
 enum ResultAction {
@@ -1717,14 +1749,19 @@ enum ResultAction {
     Filter(TransportFlowKey),
 }
 
-fn connection_filter_button() -> egui::Button<'static> {
-    theme::compact_button("仅看此连接")
+fn connection_filter_button(lang: crate::i18n::Language) -> egui::Button<'static> {
+    theme::compact_button(crate::i18n::t(lang, "Filter Flow", "仅看此连接"))
 }
 
-fn diagnostic_frame_label(frame: u64, context: Option<&str>) -> String {
+fn diagnostic_frame_label_localized(
+    lang: crate::i18n::Language,
+    frame: u64,
+    context: Option<&str>,
+) -> String {
+    let prefix = crate::i18n::t(lang, "Packet", "报文");
     match context {
-        Some(context) => format!("报文 #{frame} · {context}"),
-        None => format!("报文 #{frame}"),
+        Some(context) => format!("{prefix} #{frame} · {context}"),
+        None => format!("{prefix} #{frame}"),
     }
 }
 
@@ -1756,8 +1793,9 @@ fn result_columns<const N: usize>(rect: Rect, mut widths: [f32; N], flexible: us
     })
 }
 
-fn connection_columns(rect: Rect) -> [Rect; 7] {
-    result_columns(rect, [0.0, 64.0, 96.0, 74.0, 92.0, 42.0, 138.0], 0)
+fn connection_columns(rect: Rect, lang: crate::i18n::Language) -> [Rect; 7] {
+    let action_w = if lang.is_en() { 162.0 } else { 138.0 };
+    result_columns(rect, [0.0, 64.0, 96.0, 74.0, 92.0, 42.0, action_w], 0)
 }
 
 fn transaction_columns(rect: Rect) -> [Rect; 4] {
@@ -1803,7 +1841,10 @@ fn result_heading(ui: &mut Ui, mode: AnalysisMode, width: f32) {
                     "操作",
                 ]
             };
-            for (index, (cell, text)) in connection_columns(rect).into_iter().zip(cols).enumerate()
+            for (index, (cell, text)) in connection_columns(rect, lang)
+                .into_iter()
+                .zip(cols)
+                .enumerate()
             {
                 heading(
                     cell,
@@ -1900,12 +1941,21 @@ fn show_result_row(
     wide: bool,
     display: &SelectionDisplay,
 ) -> Option<ResultAction> {
+    let lang = crate::i18n::current(ui.ctx());
     let (_, rect) = ui.allocate_space(size);
     let painter = ui.painter_at(rect);
     let stream_button = rect.width() >= 324.0;
-    let action_width = if stream_button { 138.0 } else { 27.0 };
+    let action_width = if stream_button {
+        if lang.is_en() {
+            162.0
+        } else {
+            138.0
+        }
+    } else {
+        27.0
+    };
     let action_cell = if wide {
-        connection_columns(rect)[6]
+        connection_columns(rect, lang)[6]
     } else {
         lane(
             rect,
@@ -1983,9 +2033,9 @@ fn show_result_row(
             let time = rtt_ms.map_or_else(|| "—".into(), |ms| format!("{ms:.2} ms"));
             let [retransmits, resets, zero_window] = *anomalies;
             let counts = [
-                ("重传", retransmits),
+                (crate::i18n::t(lang, "Retrans", "重传"), retransmits),
                 ("RST", resets),
-                ("零窗口", zero_window),
+                (crate::i18n::t(lang, "Zero Window", "零窗口"), zero_window),
             ]
             .into_iter()
             .filter(|&(_, n)| n > 0)
@@ -1998,7 +2048,7 @@ fn show_result_row(
             };
             if wide {
                 let [endpoints, proto, traffic, timing, anomaly, frames, _] =
-                    connection_columns(rect);
+                    connection_columns(rect, lang);
                 if host.is_some() || domain.is_some() {
                     let (top, bottom) = result_lines(endpoints);
                     label(&painter, top, title, 13.5, theme::INK);
@@ -2044,20 +2094,32 @@ fn show_result_row(
                     13.5,
                     theme::INK,
                 );
+                let frame_count_text = if lang.is_en() {
+                    format!("{} frames", row.evidence_count)
+                } else {
+                    format!("{} 帧", row.evidence_count)
+                };
                 theme::line(
                     &painter,
                     lane(top, divider, top.right()),
-                    &format!("{} 帧", row.evidence_count),
+                    &frame_count_text,
                     FontId::proportional(11.5),
                     theme::MUTED,
                     Align::Max,
                 );
                 let summary = if title == row.primary {
                     let total = bytes.iter().copied().fold(0, u64::saturating_add);
-                    format!(
-                        "{protocol} · {} · 握手 {time} · {events}",
-                        inspector_stream::format_byte_size(total)
-                    )
+                    if lang.is_en() {
+                        format!(
+                            "{protocol} · {} · Handshake {time} · {events}",
+                            inspector_stream::format_byte_size(total)
+                        )
+                    } else {
+                        format!(
+                            "{protocol} · {} · 握手 {time} · {events}",
+                            inspector_stream::format_byte_size(total)
+                        )
+                    }
                 } else {
                     format!("{} · {protocol}", row.primary)
                 };
@@ -2085,19 +2147,31 @@ fn show_result_row(
                 )
             };
             if stream_button {
+                let (filter_w, stream_offset, stream_w) = if lang.is_en() {
+                    (72.0, 77.0, 85.0)
+                } else {
+                    (82.0, 87.0, 51.0)
+                };
                 if ui
-                    .put(button(82.0, button_line.left()), connection_filter_button())
-                    .on_hover_text(FILTER_CONNECTION_HINT)
+                    .put(
+                        button(filter_w, button_line.left()),
+                        connection_filter_button(lang),
+                    )
+                    .on_hover_text(filter_connection_hint(lang))
                     .clicked()
                 {
                     action = Some(ResultAction::Filter(*key));
                 }
                 if ui
                     .put(
-                        button(51.0, button_line.left() + 87.0),
-                        theme::compact_button("追踪流"),
+                        button(stream_w, button_line.left() + stream_offset),
+                        theme::compact_button(crate::i18n::t(lang, "Follow Stream", "追踪流")),
                     )
-                    .on_hover_text("追踪此连接的双向载荷流")
+                    .on_hover_text(crate::i18n::t(
+                        lang,
+                        "Follow bidirectional payload stream for this flow",
+                        "追踪此连接的双向载荷流",
+                    ))
                     .clicked()
                 {
                     action = Some(ResultAction::Stream);
@@ -2110,26 +2184,48 @@ fn show_result_row(
                         .max_rect(rect),
                 );
                 egui::menu::menu_custom_button(&mut menu_ui, theme::compact_button("⋯"), |ui| {
-                    if ui.add(theme::controls::menu_item("仅看此连接")).clicked() {
+                    if ui
+                        .add(theme::controls::menu_item(crate::i18n::t(
+                            lang,
+                            "Filter Flow",
+                            "仅看此连接",
+                        )))
+                        .clicked()
+                    {
                         action = Some(ResultAction::Filter(*key));
                         ui.close_menu();
                     }
-                    if ui.add(theme::controls::menu_item("追踪流")).clicked() {
+                    if ui
+                        .add(theme::controls::menu_item(crate::i18n::t(
+                            lang,
+                            "Follow Stream",
+                            "追踪流",
+                        )))
+                        .clicked()
+                    {
                         action = Some(ResultAction::Stream);
                         ui.close_menu();
                     }
                 })
                 .response
-                .on_hover_text("连接操作");
+                .on_hover_text(crate::i18n::t(lang, "Connection actions", "连接操作"));
             }
             let a_to_b = inspector_stream::format_byte_size(bytes[0]);
             let b_to_a = inspector_stream::format_byte_size(bytes[1]);
             let local = inspector_stream::format_byte_size(bytes[2]);
-            let name = host
-                .map(|host| format!("主机 / 域名  {host}\n"))
-                .or_else(|| domain.map(|host| format!("域名提示  {host}\n")))
-                .unwrap_or_default();
-            format!("{name}{}\n{protocol} · 接口 {} · {} 帧\nA → B {a_to_b} · B → A {b_to_a} · 同一端点 {local}\n三次握手耗时 {time} · 异常 {events}", row.primary, key.interface, row.evidence_count)
+            if lang.is_en() {
+                let name = host
+                    .map(|host| format!("Host / Domain  {host}\n"))
+                    .or_else(|| domain.map(|host| format!("Domain hint  {host}\n")))
+                    .unwrap_or_default();
+                format!("{name}{}\n{protocol} · Interface {} · {} frames\nA → B {a_to_b} · B → A {b_to_a} · Same endpoint {local}\nHandshake RTT {time} · Anomalies {events}", row.primary, key.interface, row.evidence_count)
+            } else {
+                let name = host
+                    .map(|host| format!("主机 / 域名  {host}\n"))
+                    .or_else(|| domain.map(|host| format!("域名提示  {host}\n")))
+                    .unwrap_or_default();
+                format!("{name}{}\n{protocol} · 接口 {} · {} 帧\nA → B {a_to_b} · B → A {b_to_a} · 同一端点 {local}\n三次握手耗时 {time} · 异常 {events}", row.primary, key.interface, row.evidence_count)
+            }
         }
         (
             ObjectId::Transaction(frame, _, _),
@@ -2145,7 +2241,14 @@ fn show_result_row(
                 || "—".into(),
                 |ns| format!("{:.2} ms", ns as f64 / 1_000_000.0),
             );
-            let code = rcode.map(|code| format!("响应码 {}", rcode_name(code)));
+            let code = rcode.map(|code| {
+                if lang.is_en() {
+                    format!("Code {}", rcode_name(code))
+                } else {
+                    format!("响应码 {}", rcode_name(code))
+                }
+            });
+            let first_byte_label = crate::i18n::t(lang, "TTFB", HTTP_FIRST_BYTE_LABEL);
             if wide {
                 let [proto, target, state, elapsed] = transaction_columns(rect);
                 label(&painter, proto, protocol, 12.0, theme::ACCENT);
@@ -2174,7 +2277,7 @@ fn show_result_row(
                     theme::line(
                         &painter,
                         bottom,
-                        HTTP_FIRST_BYTE_LABEL,
+                        first_byte_label,
                         FontId::proportional(10.0),
                         theme::MUTED,
                         Align::Max,
@@ -2187,7 +2290,7 @@ fn show_result_row(
                 let (bottom, caption) = if let Some(links) = link_cells {
                     (
                         lane(bottom, bottom.left(), links.left() - 4.0),
-                        HTTP_FIRST_BYTE_LABEL.to_owned(),
+                        first_byte_label.to_owned(),
                     )
                 } else {
                     let response_code = code
@@ -2225,14 +2328,15 @@ fn show_result_row(
                     });
                 }
             }
+            let packet_word = crate::i18n::t(lang, "Packet", "报文");
             format!(
-                "{protocol} · {object}\n{status}{} · {time} · 报文 #{}",
+                "{protocol} · {object}\n{status}{} · {time} · {packet_word} #{}",
                 code.map_or_else(String::new, |code| format!(" · {code}")),
                 display_frame_number(*frame, display.display_id_offset)
             )
         }
         (ObjectId::Diagnostic(frame, ..), RowPresentation::Diagnostic { severity, context }) => {
-            let (badge, ink) = severity.badge();
+            let (badge, ink) = severity.badge_localized(lang);
             let text = painter.layout_no_wrap(badge.to_owned(), FontId::proportional(11.0), ink);
             let pill = Rect::from_center_size(
                 Pos2::new(top.left() + text.size().x * 0.5 + 6.0, top.center().y),
@@ -2259,7 +2363,8 @@ fn show_result_row(
                 13.0,
                 theme::INK,
             );
-            let frame = diagnostic_frame_label(
+            let frame = diagnostic_frame_label_localized(
+                lang,
                 display_frame_number(*frame, display.display_id_offset),
                 context.as_deref(),
             );
@@ -2275,8 +2380,19 @@ fn show_result_row(
     response
         .widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, &hover));
     response.context_menu(|ui| {
-        if ui.add(theme::controls::menu_item("复制对象摘要")).clicked() {
-            theme::copy_with_toast(ui.ctx(), hover.clone(), "已复制对象摘要");
+        if ui
+            .add(theme::controls::menu_item(crate::i18n::t(
+                lang,
+                "Copy Summary",
+                "复制对象摘要",
+            )))
+            .clicked()
+        {
+            theme::copy_with_toast(
+                ui.ctx(),
+                hover.clone(),
+                crate::i18n::t(lang, "Copied object summary", "已复制对象摘要"),
+            );
             ui.close_menu();
         }
     });
@@ -2351,7 +2467,7 @@ impl Analyzer {
             let errors = page
                 .rows
                 .iter()
-                .filter(|row| row.primary == "校验和异常")
+                .filter(|row| matches!(row.primary.as_str(), "校验和异常" | "Checksum Error"))
                 .count();
             let checksum_msg = if lang.is_en() {
                 format!("Checksum sampled {sampled} frames, {errors} invalid")
@@ -2467,10 +2583,11 @@ impl Analyzer {
     }
 
     pub(in crate::analyzer) fn analysis_report_unavailable_reason(&self) -> &'static str {
+        let lang = theme::thread_language();
         if self.session.packets.is_empty() {
-            "当前会话没有报文"
+            crate::i18n::t(lang, "No packets in current session", "当前会话没有报文")
         } else {
-            "分析范围正在更新"
+            crate::i18n::t(lang, "Analysis scope is updating", "分析范围正在更新")
         }
     }
 
@@ -2932,7 +3049,12 @@ impl Analyzer {
             return false;
         }
 
-        let action = format!("← 返回{}详情", row.payload.mode.label());
+        let lang = crate::i18n::current(ui.ctx());
+        let action = if lang.is_en() {
+            format!("← Back to {}", row.payload.mode.label_localized(lang))
+        } else {
+            format!("← 返回{}详情", row.payload.mode.label())
+        };
         let target = match &row.payload.id {
             ObjectId::Transaction(frame, _, _) | ObjectId::Diagnostic(frame, ..) => {
                 format!(
@@ -2943,8 +3065,9 @@ impl Analyzer {
             }
             ObjectId::Flow(key) => {
                 format!(
-                    "{} · 接口 {} · {}",
+                    "{} · {} {} · {}",
                     key.protocol.label(),
+                    crate::i18n::t(lang, "Interface", "接口"),
                     key.interface,
                     row.primary
                 )
@@ -2996,7 +3119,7 @@ impl Analyzer {
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_ui(|ui| {
                 ui.strong(&row.primary);
-                ui.label(row.inspector_secondary(display.display_id_offset));
+                ui.label(row.inspector_secondary_localized(lang, display.display_id_offset));
             });
         if response.clicked() {
             self.activate_analysis_row_inner(ui.ctx(), &row, false, display);
@@ -3011,6 +3134,7 @@ impl Analyzer {
         let Some(AnalysisSelection { row, display }) = self.analysis_selection(ui.ctx()) else {
             return false;
         };
+        let lang = crate::i18n::current(ui.ctx());
         let current = self.accepts_analysis_snapshot(&row.payload.scope);
         let frame_number = |id| packet_list::display_frame_number(id, display.display_id_offset);
         let mut clicked = None;
@@ -3030,7 +3154,7 @@ impl Analyzer {
                         ui.spacing_mut().item_spacing.y = 6.0;
                         ui.horizontal(|ui| {
                             ui.label(
-                                egui::RichText::new(row.payload.mode.label())
+                                egui::RichText::new(row.payload.mode.label_localized(lang))
                                     .size(11.5)
                                     .color(theme::MUTED),
                             );
@@ -3038,7 +3162,7 @@ impl Analyzer {
                                 if let RowPresentation::Diagnostic { severity, .. } =
                                     &row.presentation
                                 {
-                                    let (badge, ink) = severity.badge();
+                                    let (badge, ink) = severity.badge_localized(lang);
                                     egui::Frame::new()
                                         .fill(theme::with_alpha(ink, 24))
                                         .stroke(Stroke::new(0.75_f32, theme::with_alpha(ink, 52)))
@@ -3072,7 +3196,8 @@ impl Analyzer {
                             .wrap(),
                         );
                         if !process {
-                            let secondary = row.inspector_secondary(display.display_id_offset);
+                            let secondary =
+                                row.inspector_secondary_localized(lang, display.display_id_offset);
                             ui.add(
                                 egui::Label::new(tabular_text_job(
                                     &secondary,
@@ -3092,7 +3217,14 @@ impl Analyzer {
                         );
                     });
                 if !current {
-                    ui.colored_label(theme::MUTED, "列表范围已更新，请从当前结果重新选择。");
+                    ui.colored_label(
+                        theme::MUTED,
+                        crate::i18n::t(
+                            lang,
+                            "The list scope has changed; select an item from the updated results.",
+                            "列表范围已更新，请从当前结果重新选择。",
+                        ),
+                    );
                     return;
                 }
                 let mut show_stream = false;
@@ -3106,22 +3238,38 @@ impl Analyzer {
                         theme::controls::compact_row(ui);
                         ui.spacing_mut().item_spacing.x = 6.0;
                         if ui
-                            .add(connection_filter_button())
-                            .on_hover_text(FILTER_CONNECTION_HINT)
+                            .add(connection_filter_button(lang))
+                            .on_hover_text(filter_connection_hint(lang))
                             .clicked()
                         {
                             push_inspector_action(ui.ctx(), InspectorUiAction::FilterFlow(*key));
                         }
-                        if ui
-                            .add(theme::compact_button("固定为连接轨道"))
-                            .on_hover_text(format!(
+                        let pin_hover = if lang.is_en() {
+                            format!(
+                                "Exact bidirectional flow: Section {} · Interface {} · {} · {} ↔ {}",
+                                key.section,
+                                key.interface,
+                                key.protocol.label(),
+                                key.a,
+                                key.b,
+                            )
+                        } else {
+                            format!(
                                 "精确双向连接：段 {} · 接口 {} · {} · {} ↔ {}",
                                 key.section,
                                 key.interface,
                                 key.protocol.label(),
                                 key.a,
                                 key.b,
-                            ))
+                            )
+                        };
+                        if ui
+                            .add(theme::compact_button(crate::i18n::t(
+                                lang,
+                                "Pin Flow Track",
+                                "固定为连接轨道",
+                            )))
+                            .on_hover_text(pin_hover)
                             .clicked()
                         {
                             pin = Some(*key);
@@ -3129,7 +3277,10 @@ impl Analyzer {
                         if let Some(next_stream) = workbench_bar::segmented_tabs(
                             ui,
                             show_stream,
-                            &[(false, "原始报文"), (true, "追踪流")],
+                            &[
+                                (false, crate::i18n::t(lang, "Packets", "原始报文")),
+                                (true, crate::i18n::t(lang, "Follow Stream", "追踪流")),
+                            ],
                             true,
                         ) {
                             show_stream = next_stream;
@@ -3193,7 +3344,13 @@ impl Analyzer {
                     return;
                 }
                 let shown = row.payload.evidence.len();
-                let evidence_heading = if shown == row.evidence_count {
+                let evidence_heading = if lang.is_en() {
+                    if shown == row.evidence_count {
+                        format!("Packets · {shown}")
+                    } else {
+                        format!("Packets · Showing {shown} / {}", row.evidence_count)
+                    }
+                } else if shown == row.evidence_count {
                     format!("原始报文 · {shown} 条")
                 } else {
                     format!("原始报文 · 显示 {shown} / {} 条", row.evidence_count)
@@ -3218,13 +3375,25 @@ impl Analyzer {
                             if process {
                                 let clock = match self.session.try_packet_timestamp_ns(id) {
                                     Ok(time) => crate::capture_clock::format_local(time, 3, false)
-                                        .unwrap_or_else(|| "时间未知".into()),
-                                    Err(_) => "时间读取失败".into(),
+                                        .unwrap_or_else(|| {
+                                            crate::i18n::t(lang, "Time unknown", "时间未知").into()
+                                        }),
+                                    Err(_) => {
+                                        crate::i18n::t(lang, "Time read error", "时间读取失败")
+                                            .into()
+                                    }
                                 };
                                 use protocol_analyzer_core::PacketDirection;
                                 let metadata = match self.session.packet_direction(id) {
-                                    Some(PacketDirection::Inbound) => format!("{clock} · 入站"),
-                                    Some(PacketDirection::Outbound) => format!("{clock} · 出站"),
+                                    Some(PacketDirection::Inbound) => {
+                                        format!("{clock} · {}", crate::i18n::t(lang, "Inbound", "入站"))
+                                    }
+                                    Some(PacketDirection::Outbound) => {
+                                        format!(
+                                            "{clock} · {}",
+                                            crate::i18n::t(lang, "Outbound", "出站")
+                                        )
+                                    }
                                     None => clock,
                                 };
                                 ui.horizontal(|ui| {
@@ -3865,7 +4034,7 @@ fn build_markdown_report_scoped(
     let checksum_errors = pages
         .diagnostics
         .iter()
-        .filter(|row| row.primary == "校验和异常")
+        .filter(|row| matches!(row.primary.as_str(), "校验和异常" | "Checksum Error"))
         .count();
     md.push_str(&format!(
         "校验和抽样 {checksum_sampled} 帧，发现 {checksum_errors} 帧异常。\n\n"
@@ -4505,6 +4674,7 @@ mod tests {
     fn connection_and_process_frames_keep_a_visible_origin() {
         let ctx = egui::Context::default();
         let mut app = open(&ctx, "../../fixtures/coursework_attribution.pcapng");
+        crate::analyzer::presentation::change(&ctx, |s| s.language = crate::i18n::Language::ZhCn);
         let routes = [
             (
                 AnalysisMode::Connections,

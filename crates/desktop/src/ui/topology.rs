@@ -1464,8 +1464,8 @@ fn severity(errors: u64, warnings: u64) -> Option<Color32> {
         .find_map(|(count, color)| (count > 0).then_some(color))
 }
 
-pub(super) const ROW_HEIGHT: f32 = 42.0;
-const CARD_HEIGHT: f32 = 38.0;
+pub(super) const ROW_HEIGHT: f32 = 46.0;
+const CARD_HEIGHT: f32 = 42.0;
 const CANVAS_PADDING: f32 = 12.0;
 // Keep both trend lanes at the default 960 pt macOS size, even with
 // 110% text. Below this limit the endpoint cards take precedence.
@@ -2064,25 +2064,43 @@ fn paint_node(
         (fade, fill, border, 1.0)
     } else {
         let fade = if dim { 0.16 } else { 0.0 };
-        (fade, theme::CARD_BG, theme::HAIRLINE, 1.0_f32)
+        let border = if dim {
+            theme::SUBTLE_BORDER
+        } else {
+            theme::HAIRLINE
+        };
+        (fade, theme::CARD_BG, border, 1.0_f32)
     };
     let tone = |color: Color32| color.lerp_to_gamma(theme::CANVAS, fade);
     p.rect(
         rect,
-        9.0,
+        9.5,
         fill,
         Stroke::new(width, border),
         StrokeKind::Inside,
     );
-    if let Some(color) = severity(node.errors, node.warnings) {
+    let sev = severity(node.errors, node.warnings);
+    if let Some(color) = sev {
         let stripe = Rect::from_min_size(rect.min + vec2(2.5, 7.0), vec2(3.0, CARD_HEIGHT - 14.0));
         p.rect_filled(stripe, 1.5, tone(color));
     }
-    let mut title = rect.shrink2(vec2(9.0, 2.0));
-    let mut metrics = title;
-    title.max.y = rect.center().y;
-    metrics.min.y = title.max.y;
-    metrics.max.y = rect.bottom() - 5.0;
+    let mut title = Rect::from_min_max(
+        pos2(rect.left() + 9.0, rect.top() + 2.5),
+        pos2(rect.right() - 9.0, rect.top() + 22.5),
+    );
+    let mut metrics = Rect::from_min_max(
+        pos2(rect.left() + 9.0, rect.top() + 22.0),
+        pos2(rect.right() - 9.0, rect.bottom() - 4.0),
+    );
+    let dot_color = if let Some(color) = sev {
+        tone(color)
+    } else if node.selected || bright {
+        theme::ACCENT
+    } else {
+        tone(theme::with_alpha(theme::MUTED, 110))
+    };
+    p.circle_filled(pos2(title.left() + 3.5, title.center().y), 3.0, dot_color);
+    title.min.x += 11.0;
     if node.selected {
         p.circle_filled(
             pos2(title.right() - 2.0, title.center().y),
@@ -2142,8 +2160,8 @@ fn paint_node(
         theme::line(p, metrics, &volume, font, color, Max);
     }
     let bar = Rect::from_min_max(
-        pos2(rect.left() + 9.0, rect.bottom() - 3.5),
-        pos2(rect.right() - 9.0, rect.bottom() - 2.5),
+        pos2(rect.left() + 9.0, rect.bottom() - 3.0),
+        pos2(rect.right() - 9.0, rect.bottom() - 2.0),
     );
     if bar.width() > 0.0 {
         p.rect_filled(bar, 0, tone(theme::HAIRLINE));
@@ -3148,6 +3166,7 @@ fn show_canvas(
     let mut left_has_edge = vec![false; graph.left_nodes.len()];
     let mut right_has_edge = vec![false; graph.right_nodes.len()];
     let mut highlights = Vec::new();
+    let mut hovered_edge_pill = None;
     for (i, (mut curve, edge)) in curves.into_iter().zip(&graph.edges).enumerate().rev() {
         left_has_edge[edge.left] = true;
         right_has_edge[edge.right] = true;
@@ -3166,7 +3185,7 @@ fn show_canvas(
                 egui::lerp(0.8..=2.5, (edge.bytes as f32/total_scale).sqrt()),
             )
         } else {
-            let alpha = if focus { 245.0_f32 } else { 140.0_f32 };
+            let alpha = if focus { 245.0_f32 } else { 115.0_f32 };
             let bytes = if focus {
                 edge.matched_bytes
             } else {
@@ -3188,6 +3207,19 @@ fn show_canvas(
         };
         let color = severity(edge.errors, edge.warnings)
             .unwrap_or_else(|| protocol_color(&edge.dominant_proto));
+        if hovered == Some(Target::Edge(i)) {
+            let bytes = if focus && edge.matched_bytes > 0 {
+                edge.matched_bytes
+            } else {
+                edge.bytes
+            };
+            hovered_edge_pill = Some((
+                curve.sample(0.5),
+                color,
+                edge.dominant_proto.as_str(),
+                bytes,
+            ));
+        }
         curve.stroke = Stroke::new(width, theme::with_alpha(color, alpha)).into();
         if highlight {
             highlights.push(egui::Shape::CubicBezier(curve));
@@ -3196,6 +3228,40 @@ fn show_canvas(
         }
     }
     p.extend(highlights);
+    if let Some((mid, color, proto, bytes)) = hovered_edge_pill {
+        let proto_label = theme::protocol_display_label_localized(lang, proto);
+        let label = if proto_label.is_empty() {
+            format_bytes(bytes)
+        } else {
+            format!("{proto_label} · {}", format_bytes(bytes))
+        };
+        let galley = p.layout_no_wrap(label, FontId::proportional(10.5), color);
+        let pill_size = vec2(galley.size().x + 14.0, galley.size().y + 6.0);
+        let half_w = pill_size.x * 0.5 + 4.0;
+        let half_h = pill_size.y * 0.5 + 4.0;
+        let cx = mid
+            .x
+            .clamp(rect.left() + half_w, (rect.right() - half_w).max(rect.left() + half_w));
+        let cy = mid
+            .y
+            .clamp(rect.top() + half_h, (rect.bottom() - half_h).max(rect.top() + half_h));
+        let pill = Rect::from_center_size(pos2(cx, cy), pill_size);
+        p.rect(
+            pill,
+            pill_size.y * 0.5,
+            theme::CANVAS,
+            Stroke::new(1.0_f32, theme::with_alpha(color, 195)),
+            StrokeKind::Inside,
+        );
+        p.galley(
+            pos2(
+                pill.center().x - galley.size().x * 0.5,
+                pill.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            color,
+        );
+    }
     let max_bytes = graph
         .left_nodes
         .iter()

@@ -128,14 +128,20 @@ jobs:
           import xml.etree.ElementTree as ET
           from pathlib import Path
 
-          manifest = Path("crates/desktop/assets/ProtocolAnalyzer.manifest")
-          tree = ET.parse(manifest)
-          root = tree.getroot()
-          text = manifest.read_text(encoding="utf-8")
-          assert root.tag.endswith("assembly"), f"unexpected root element: {root.tag}"
-          assert "PerMonitorV2" in text, "manifest must declare PerMonitorV2 DPI awareness"
-          assert 'level="asInvoker"' in text, "manifest must declare asInvoker execution level"
-          print(f"OK: {manifest} ({root.tag})")
+          for rel, expected_level in [
+              ("crates/desktop/assets/ProtocolAnalyzer.manifest", "requireAdministrator"),
+              ("crates/desktop/assets/ProtocolAnalyzer.dev.manifest", "asInvoker"),
+          ]:
+              manifest = Path(rel)
+              tree = ET.parse(manifest)
+              root = tree.getroot()
+              text = manifest.read_text(encoding="utf-8")
+              assert root.tag.endswith("assembly"), f"unexpected root element: {root.tag}"
+              assert "PerMonitorV2" in text, f"{manifest} must declare PerMonitorV2 DPI awareness"
+              assert f'level="{expected_level}"' in text, (
+                  f"{manifest} must declare {expected_level} execution level"
+              )
+              print(f"OK: {manifest} ({root.tag}, {expected_level})")
           PY
 
       - name: Validate website entrypoint files and JavaScript syntax

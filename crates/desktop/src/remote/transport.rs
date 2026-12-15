@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::{
     ffi::{OsStr, OsString},
     fmt,
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -27,7 +27,7 @@ const PREVIEW_BRIDGE: &str = "/usr/local/libexec/protocol-analyzer/preview-v4/pr
 const PREVIEW_SERVICE_START: &str =
     "/usr/local/libexec/protocol-analyzer/preview-v4/preview-demo.py start";
 // Fixed command: never interpolates a user-controlled host or interface.
-const OFFICIAL_SERVICE_START: &str = r#"[ -x /usr/local/libexec/protocol-analyzer/activate-listener ] || exit 41; /usr/local/libexec/protocol-analyzer/activate-listener; result=$?; [ "$result" -eq 0 ] || exit "$result"; i=0; while [ "$i" -lt 30 ]; do [ -S /var/lib/protocol-analyzer/state/agent.sock ] && exit 0; /bin/sleep 0.1; i=$((i+1)); done; exit 44"#;
+const OFFICIAL_SERVICE_START: &str = r#"[ -x /usr/local/libexec/protocol-analyzer/activate-listener ] || exit 41; /usr/local/libexec/protocol-analyzer/activate-listener; result=$?; [ "$result" -eq 0 ] || exit "$result"; i=0; while [ "$i" -lt 100 ]; do [ -S /var/lib/protocol-analyzer/state/agent.sock ] && exit 0; /bin/sleep 0.1; i=$((i+1)); done; exit 44"#;
 const HOST_INTERFACES_COMMAND: &str =
     "ip -j link show 2>/dev/null || /usr/sbin/ip -j link show || /sbin/ip -j link show";
 const WINDOWS_HOST_INTERFACES_SCRIPT: &str = concat!(
@@ -192,6 +192,8 @@ const MAX_REPLY: u64 = 4 * 1024 * 1024 + 64 * 1024;
 
 const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(18);
+const COLD_START_TIMEOUT: Duration = Duration::from_secs(30);
+const COLD_RETRY_DELAY: Duration = Duration::from_millis(250);
 const CANCEL_CHECK: Duration = Duration::from_millis(25);
 const MAX_REQUEST: usize = 8192;
 const MAX_DIAGNOSTICS: usize = 4096;
@@ -230,9 +232,11 @@ impl fmt::Display for Error {
     }
 }
 
+#[derive(Clone)]
 struct Frame {
     id: String,
     bytes: Vec<u8>,
+    idempotent_hello: bool,
 }
 
 impl Frame {
@@ -248,13 +252,18 @@ impl Frame {
             })
             .ok_or_else(|| Error::InvalidRequest("请求 ID 无效".into()))?
             .to_owned();
+        let idempotent_hello = request.get("op").and_then(Value::as_str) == Some("hello");
         let mut bytes =
             serde_json::to_vec(&request).map_err(|e| Error::InvalidRequest(e.to_string()))?;
         if bytes.len() >= MAX_REQUEST {
             return Err(Error::InvalidRequest("请求过大".into()));
         }
         bytes.push(b'\n');
-        Ok(Self { id, bytes })
+        Ok(Self {
+            id,
+            bytes,
+            idempotent_hello,
+        })
     }
 }
 
@@ -438,6 +447,7 @@ fn run(
         {
             bridge = None;
         }
+        let mut already_finalized = false;
         let response = if cancelled.load(Ordering::Acquire) {
             Err(Error::Cancelled)
         } else if let Work::Service(action) = job.work {
@@ -448,41 +458,202 @@ fn run(
         } else if let Some(peer) = &bridge {
             job.work.run(peer, timeout, &cancelled)
         } else {
-            match BridgeProcess::start(host, program, profile) {
-                Ok(peer) => {
-                    let result = job.work.run(&peer, timeout, &cancelled);
-                    bridge = Some(peer);
-                    result
+            let effective_timeout = if timeout == REQUEST_TIMEOUT {
+                COLD_START_TIMEOUT
+            } else {
+                timeout
+            };
+            match job.work {
+                Work::Rpc(frame) if frame.idempotent_hello => {
+                    let first = match BridgeProcess::start(host, program, profile) {
+                        Ok(peer) => {
+                            let result =
+                                peer.query(frame.clone(), effective_timeout, &cancelled);
+                            bridge = Some(peer);
+                            result
+                        }
+                        Err(error) => Err(error),
+                    };
+                    match first {
+                        Err(Error::Transport(error)) => {
+                            let diagnostic = bridge
+                                .take()
+                                .and_then(|mut peer| peer.stop(should_wait_for_exit(&error)));
+                            let classified = classify_transport_error_for_target(
+                                &error,
+                                diagnostic.as_deref(),
+                                profile.targets_windows(),
+                            );
+                            if classified.is_none()
+                                && is_transient_cold_connect_error(&error, diagnostic.as_deref())
+                            {
+                                if !wait_cancel_aware(COLD_RETRY_DELAY, &cancelled) {
+                                    Err(Error::Cancelled)
+                                } else {
+                                    match BridgeProcess::start(host, program, profile) {
+                                        Ok(peer) => {
+                                            let result =
+                                                peer.query(frame, effective_timeout, &cancelled);
+                                            bridge = Some(peer);
+                                            result
+                                        }
+                                        Err(error) => Err(error),
+                                    }
+                                }
+                            } else {
+                                already_finalized = true;
+                                match classified {
+                                    Some(classified) => Err(classified),
+                                    None => Err(Error::Transport(describe_transport_error(
+                                        &error,
+                                        diagnostic.as_deref(),
+                                    ))),
+                                }
+                            }
+                        }
+                        other => other,
+                    }
                 }
-                Err(error) => Err(error),
+                work => match BridgeProcess::start(host, program, profile) {
+                    Ok(peer) => {
+                        let result = work.run(&peer, effective_timeout, &cancelled);
+                        bridge = Some(peer);
+                        result
+                    }
+                    Err(error) => Err(error),
+                },
             }
         };
-        let response = match response {
-            Err(Error::Transport(error)) => {
-                let diagnostic = bridge.take().and_then(|mut peer| peer.stop());
-                match classify_transport_error_for_target(
-                    &error,
-                    diagnostic.as_deref(),
-                    profile.targets_windows(),
-                ) {
-                    Some(error) => Err(error),
-                    None => Err(Error::Transport(describe_transport_error(
+        let response = if already_finalized {
+            response
+        } else {
+            match response {
+                Err(Error::Transport(error)) => {
+                    let diagnostic = bridge
+                        .take()
+                        .and_then(|mut peer| peer.stop(should_wait_for_exit(&error)));
+                    match classify_transport_error_for_target(
                         &error,
                         diagnostic.as_deref(),
-                    ))),
+                        profile.targets_windows(),
+                    ) {
+                        Some(error) => Err(error),
+                        None => Err(Error::Transport(describe_transport_error(
+                            &error,
+                            diagnostic.as_deref(),
+                        ))),
+                    }
                 }
+                Err(Error::Cancelled) => {
+                    bridge = None;
+                    Err(Error::Cancelled)
+                }
+                reply => reply,
             }
-            Err(Error::Cancelled) => {
-                bridge = None;
-                Err(Error::Cancelled)
-            }
-            reply => reply,
         };
         if job.reply.try_send(response).is_err() {
             break;
         }
         (job.completed)();
     }
+}
+
+fn is_closed_or_broken_error(error: &str) -> bool {
+    error == "远端连接已关闭，未收到响应"
+        || error == "SSH 响应通道已关闭"
+        || error == "SSH 请求通道已关闭"
+        || error.contains("Broken pipe")
+}
+
+fn should_wait_for_exit(error: &str) -> bool {
+    is_closed_or_broken_error(error) || error == "远端响应不完整"
+}
+
+fn wait_cancel_aware(delay: Duration, cancelled: &AtomicBool) -> bool {
+    let start = Instant::now();
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return false;
+        }
+        let remaining = delay.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return true;
+        }
+        thread::sleep(remaining.min(CANCEL_CHECK));
+    }
+}
+
+fn is_transient_cold_connect_error(error: &str, diagnostic: Option<&str>) -> bool {
+    let err_lower = error.to_ascii_lowercase();
+    let diag_trimmed = diagnostic.map(str::trim).unwrap_or("");
+    let diag_lower = diag_trimmed.to_ascii_lowercase();
+    let windows_not_ready_lower = WINDOWS_AGENT_NOT_READY.to_ascii_lowercase();
+
+    let permanent_markers = [
+        "permission denied",
+        "authentication failed",
+        "too many authentication failures",
+        "host key verification failed",
+        "remote host identification has changed",
+        "could not resolve hostname",
+        "name or service not known",
+        "nodename nor servname",
+        "command not found",
+        "not found or not executable",
+        "itemnotfoundexception",
+        "commandnotfoundexception",
+        "not recognized as the name",
+        "is not recognized",
+        "invalid agent",
+        "mode 0700",
+        "state directory must be",
+        "cap_net_raw",
+        "operation not permitted",
+        "too large",
+        "bad configuration option",
+        "no such identity",
+        "no matching ",
+        windows_not_ready_lower.as_str(),
+    ];
+    if error.contains("超过大小限制")
+        || diag_trimmed.contains("超过大小限制")
+        || diag_trimmed.contains("无法将")
+        || permanent_markers
+            .iter()
+            .any(|marker| err_lower.contains(marker) || diag_lower.contains(marker))
+    {
+        return false;
+    }
+    if diag_lower.lines().map(str::trim).any(|line| {
+        line.contains("no such file or directory")
+            || line.ends_with(": not found")
+            || (line.contains("agent.sock")
+                && (line.contains("connection refused")
+                    || line.contains("no such file or directory")))
+            || (line.starts_with("protocol-analyzer-agent")
+                && (line.contains("not found")
+                    || line.contains("no such file or directory")
+                    || line.contains("connection refused")
+                    || line.contains("(os error 2)")
+                    || line.contains("(os error 3)")
+                    || line.contains("(os error 10061)")))
+    }) {
+        return false;
+    }
+    error.contains("超时")
+        || err_lower.contains("timed out")
+        || diag_lower.contains("timed out")
+        || diag_lower.contains("timeout")
+        || error.contains("已关闭")
+        || err_lower.contains("broken pipe")
+        || err_lower.contains("connection reset")
+        || diag_lower.contains("broken pipe")
+        || diag_lower.contains("connection reset")
+        || diag_lower.contains("connection refused")
+        || diag_lower.contains("connection closed")
+        || diag_lower.contains("kex_exchange_identification")
+        || diag_lower.contains("banner exchange")
+        || diag_lower.contains("unexpected eof")
 }
 
 #[cfg(test)]
@@ -495,9 +666,7 @@ fn classify_transport_error_for_target(
     diagnostic: Option<&str>,
     windows: bool,
 ) -> Option<Error> {
-    let closed_or_broken = error == "远端连接已关闭，未收到响应"
-        || error == "SSH 响应通道已关闭"
-        || error.contains("Broken pipe");
+    let closed_or_broken = is_closed_or_broken_error(error);
     if !closed_or_broken {
         return None;
     }
@@ -515,13 +684,14 @@ fn classify_transport_error_for_target(
         return Some(Error::ServiceUnavailable);
     }
     // Distinguish agent runtime socket failures from shell "command not found"
-    // or ssh daemon connection failures.
-    let agent_missing_sock = d == "protocol-analyzer-agent: No such file or directory (os error 2)"
-        || (d.contains("agent.sock")
-            && (d.contains("No such file or directory") || d.contains("Connection refused")))
-        || (d.contains("protocol-analyzer-agent")
-            && d.contains("Connection refused")
-            && !d.contains("ssh:"));
+    // or ssh daemon connection failures, tolerating preceding SSH warnings.
+    let agent_missing_sock = d.lines().map(str::trim).any(|line| {
+        line == "protocol-analyzer-agent: No such file or directory (os error 2)"
+            || (line.contains("agent.sock")
+                && (line.contains("No such file or directory")
+                    || line.contains("Connection refused")))
+            || (line.starts_with("protocol-analyzer-agent") && line.contains("Connection refused"))
+    });
     if agent_missing_sock {
         Some(Error::ServiceUnavailable)
     } else {
@@ -535,7 +705,8 @@ fn describe_transport_error(error: &str, diagnostic: Option<&str>) -> String {
             if d.contains("Permission denied (publickey")
                 || d.contains("Permission denied (password")
                 || d.contains("Permission denied (keyboard-interactive")
-                || (d.contains("Permission denied") && d.contains("ssh")) =>
+                || d.lines()
+                    .any(|line| line.contains("Permission denied") && line.contains("ssh")) =>
         {
             format!("SSH 认证失败，请检查密钥、用户名或 ~/.ssh/config 配置：{d}")
         }
@@ -549,7 +720,11 @@ fn describe_transport_error(error: &str, diagnostic: Option<&str>) -> String {
         Some(d)
             if d.contains("CAP_NET_RAW")
                 || d.contains("cap_net_raw")
-                || d.contains("AF_PACKET") && (d.contains("Operation not permitted") || d.contains("Permission denied")) =>
+                || d.lines().any(|line| {
+                    line.contains("AF_PACKET")
+                        && (line.contains("Operation not permitted")
+                            || line.contains("Permission denied"))
+                }) =>
         {
             format!(
                 "远端服务没有网卡采集权限。请管理员检查 CAP_NET_RAW。{d}"
@@ -578,10 +753,12 @@ fn describe_transport_error(error: &str, diagnostic: Option<&str>) -> String {
                 || d.contains("CommandNotFoundException")
                 || d.contains("is not recognized")
                 || d.contains("无法将")
-                || (d.contains("protocol-analyzer-agent")
-                    && (d.ends_with("not found")
-                        || (d.ends_with("No such file or directory")
-                            && !d.contains("(os error")))) =>
+                || d.lines().map(str::trim).any(|line| {
+                    line.contains("protocol-analyzer-agent")
+                        && (line.ends_with("not found")
+                            || (line.ends_with("No such file or directory")
+                                && !line.contains("(os error")))
+                }) =>
         {
             format!(
                 "远端采集代理无法启动（未找到或缺少执行权限），请在“远端采集”设置中核对采集代理路径：{d}"
@@ -637,11 +814,11 @@ fn ssh_command(program: &OsStr, host: &str, profile: Profile, command: &str) -> 
         "-o",
         "ControlPath=none",
         "-o",
-        "ConnectTimeout=8",
+        "ConnectTimeout=15",
         "-o",
-        "ServerAliveInterval=5",
+        "ServerAliveInterval=10",
         "-o",
-        "ServerAliveCountMax=2",
+        "ServerAliveCountMax=3",
     ]);
     if let Some(port) = port {
         ssh.args(["-p", &port.to_string()]);
@@ -681,13 +858,15 @@ fn run_service(
         .spawn(move || {
             let mut saved = Vec::new();
             let mut block = [0; 1024];
-            while let Ok(n) = stderr.read(&mut block) {
-                if n == 0 {
-                    break;
+            loop {
+                match stderr.read(&mut block) {
+                    Ok(0) => break,
+                    Ok(n) => saved.extend_from_slice(
+                        &block[..n.min(MAX_DIAGNOSTICS.saturating_sub(saved.len()))],
+                    ),
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
                 }
-                saved.extend_from_slice(
-                    &block[..n.min(MAX_DIAGNOSTICS.saturating_sub(saved.len()))],
-                );
             }
             let _ = tx.send(String::from_utf8_lossy(&saved).trim().to_owned());
         });
@@ -968,7 +1147,15 @@ impl BridgeProcess {
         }
     }
 
-    fn stop(&mut self) -> Option<String> {
+    fn stop(&mut self, wait_for_exit: bool) -> Option<String> {
+        if wait_for_exit {
+            for _ in 0..25 {
+                match self.child.try_wait() {
+                    Ok(Some(_)) | Err(_) => break,
+                    Ok(None) => thread::sleep(Duration::from_millis(10)),
+                }
+            }
+        }
         self.reap();
         self.io
             .diagnostics
@@ -1012,13 +1199,15 @@ fn set_up_io(child: &mut Child) -> Result<IoChannels, Error> {
         .spawn(move || {
             let mut bytes = Vec::new();
             let mut block = [0; 1024];
-            while let Ok(n) = error.read(&mut block) {
-                if n == 0 {
-                    break;
+            loop {
+                match error.read(&mut block) {
+                    Ok(0) => break,
+                    Ok(n) => bytes.extend_from_slice(
+                        &block[..n.min(MAX_DIAGNOSTICS.saturating_sub(bytes.len()))],
+                    ),
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
                 }
-                bytes.extend_from_slice(
-                    &block[..n.min(MAX_DIAGNOSTICS.saturating_sub(bytes.len()))],
-                );
             }
             let _ = diagnostic.send(String::from_utf8_lossy(&bytes).trim().to_owned());
         })
@@ -1044,15 +1233,22 @@ fn set_up_io(child: &mut Child) -> Result<IoChannels, Error> {
 }
 
 fn exchange(stdin: &mut impl Write, stdout: &mut impl BufRead, frame: Frame) -> Reply {
+    let map_io = |err: io::Error| {
+        if err.kind() == io::ErrorKind::BrokenPipe {
+            Error::transport("远端连接已关闭，未收到响应")
+        } else {
+            Error::transport(err)
+        }
+    };
     stdin
         .write_all(&frame.bytes)
         .and_then(|_| stdin.flush())
-        .map_err(Error::transport)?;
+        .map_err(map_io)?;
     let mut bytes = Vec::new();
     stdout
         .take(MAX_REPLY + 1)
         .read_until(b'\n', &mut bytes)
-        .map_err(Error::transport)?;
+        .map_err(map_io)?;
     if bytes.len() as u64 > MAX_REPLY {
         return Err(Error::transport("远端响应超过大小限制"));
     }
@@ -1250,8 +1446,100 @@ mod tests {
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         assert!(args.iter().any(|a| a == "StrictHostKeyChecking=accept-new"));
+        assert!(args.iter().any(|a| a == "ControlMaster=no"));
+        assert!(args.iter().any(|a| a == "ControlPath=none"));
+        assert!(args.iter().any(|a| a == "BatchMode=yes"));
+        assert!(args.iter().any(|a| a == "ConnectTimeout=15"));
+        assert!(args.iter().any(|a| a == "ServerAliveInterval=10"));
+        assert!(args.iter().any(|a| a == "ServerAliveCountMax=3"));
         assert!(args.windows(2).any(|w| w == ["-p", "2222"]));
         assert!(args.windows(2).any(|w| w == ["-i", "/tmp/id_ed25519"]));
+    }
+
+    #[test]
+    fn warning_prefix_never_masks_service_unavailable_or_missing_binary_and_broken_pipe_maps_cleanly()
+    {
+        let eof = "远端连接已关闭，未收到响应";
+        let warning =
+            "Warning: Permanently added 'example' (ED25519) to the list of known hosts.";
+        let agent_missing =
+            format!("{warning}\nprotocol-analyzer-agent: No such file or directory (os error 2)");
+        assert_eq!(
+            classify_transport_error(eof, Some(&agent_missing)),
+            Some(Error::ServiceUnavailable)
+        );
+        let agent_refused =
+            format!("{warning}\nprotocol-analyzer-agent: Connection refused (os error 111)");
+        assert_eq!(
+            classify_transport_error(eof, Some(&agent_refused)),
+            Some(Error::ServiceUnavailable)
+        );
+        let sock_refused =
+            format!("{warning}\nfailed to connect /run/protocol-analyzer/agent.sock: Connection refused");
+        assert_eq!(
+            classify_transport_error(eof, Some(&sock_refused)),
+            Some(Error::ServiceUnavailable)
+        );
+        let ssh_refused =
+            format!("{warning}\nssh: connect to host example port 22: Connection refused");
+        assert_eq!(classify_transport_error(eof, Some(&ssh_refused)), None);
+
+        let missing_bin = format!(
+            "{warning}\nsh: /usr/local/libexec/protocol-analyzer/protocol-analyzer-agent: No such file or directory\nConnection to example closed."
+        );
+        assert_eq!(classify_transport_error(eof, Some(&missing_bin)), None);
+        assert!(describe_transport_error(eof, Some(&missing_bin)).contains("远端采集代理无法启动"));
+
+        struct BrokenPipeWriter;
+        impl Write for BrokenPipeWriter {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::new(io::ErrorKind::BrokenPipe, "管道已结束。"))
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let hello = Frame::new(json!({"id":"1","v":1,"op":"hello"})).unwrap();
+        assert!(hello.idempotent_hello);
+        assert!(!Frame::new(json!({"id":"1","v":1,"op":"start"})).unwrap().idempotent_hello);
+        assert_eq!(
+            exchange(&mut BrokenPipeWriter, &mut Cursor::new(Vec::new()), hello),
+            Err(Error::Transport(eof.into()))
+        );
+
+        for (error, diag) in [
+            ("SSH 超时；请检查主机身份、认证与远端服务", None),
+            (eof, None),
+            (eof, Some("")),
+            (eof, Some("ssh: connect to host example port 22: Operation timed out")),
+            (eof, Some("kex_exchange_identification: read: Connection reset by peer")),
+            (eof, Some("ssh: connect to host example port 22: Connection refused")),
+            ("Broken pipe (os error 32)", None),
+        ] {
+            assert!(
+                is_transient_cold_connect_error(error, diag),
+                "expected transient: {error:?} / {diag:?}"
+            );
+        }
+        for (error, diag) in [
+            (eof, Some("Permission denied (publickey).")),
+            (eof, Some("Authentication failed")),
+            (eof, Some("Host key verification failed.")),
+            (eof, Some("ssh: Could not resolve hostname bad: Name or service not known")),
+            (eof, Some("ssh: Could not resolve hostname bad: nodename nor servname provided")),
+            (eof, Some("bash: line 1: protocol-analyzer-agent: command not found")),
+            (eof, Some("protocol-analyzer-agent : The term 'protocol-analyzer-agent' is not recognized as the name of a cmdlet")),
+            (eof, Some("protocol-analyzer-agent: No such file or directory")),
+            (eof, Some("failed to connect /run/pa/agent.sock: Connection refused")),
+            (eof, Some("invalid agent socket ownership or mode")),
+            ("远端响应超过大小限制", None),
+            ("response too large", None),
+        ] {
+            assert!(
+                !is_transient_cold_connect_error(error, diag),
+                "expected permanent: {error:?} / {diag:?}"
+            );
+        }
     }
 
     #[test]
@@ -1347,6 +1635,7 @@ mod tests {
         )
         .is_err());
         assert!(!OFFICIAL_SERVICE_START.contains("sudo"));
+        assert!(OFFICIAL_SERVICE_START.contains("-lt 100"));
         assert!(!HOST_INTERFACES_COMMAND.contains("start"));
     }
 
@@ -1872,6 +2161,65 @@ done
             assert_eq!(fixture.boots(), vec![pid, pid2]);
             drop(client);
             fixture.wait_until(|| is_exited(pid2));
+        }
+
+        #[test]
+        fn cold_hello_retries_once_on_transient_failure_but_never_retries_non_hello_or_permanent_errors(
+        ) {
+            let transient_once = "if [ ! -f \"${0%/*}/once\" ]; then : > \"${0%/*}/once\"; printf 'boot %s\\n' \"$$\" >> \"$journal\"; IFS= read -r request; printf 'kex_exchange_identification: read: Connection reset by peer\\n' >&2; exit 255; fi";
+            let fixture = Fixture::new(transient_once);
+            let client = fixture.client(IDLE_TIMEOUT, Duration::from_secs(2));
+            let reply = rpc(&client, "hello").unwrap();
+            assert_eq!(reply["state"], "running");
+            assert_eq!(fixture.boots().len(), 2);
+            let live_pid = *fixture.boots().last().unwrap();
+            drop(client);
+            fixture.wait_until(|| is_exited(live_pid));
+
+            let always_reset = Fixture::new(
+                "printf 'boot %s\\n' \"$$\" >> \"$journal\"; IFS= read -r request; printf 'kex_exchange_identification: read: Connection reset by peer\\n' >&2; exit 255",
+            );
+            let client = always_reset.client(IDLE_TIMEOUT, Duration::from_secs(2));
+            assert!(matches!(rpc(&client, "hello"), Err(Error::Transport(_))));
+            assert_eq!(always_reset.boots().len(), 2);
+            drop(client);
+
+            for non_hello in ["status", "start"] {
+                let fixture = Fixture::new(transient_once);
+                let client = fixture.client(IDLE_TIMEOUT, Duration::from_secs(2));
+                assert!(matches!(rpc(&client, non_hello), Err(Error::Transport(_))));
+                assert_eq!(
+                    fixture.boots().len(),
+                    1,
+                    "non-hello op {non_hello} must never retry"
+                );
+                drop(client);
+            }
+
+            for permanent_diag in [
+                "Permission denied (publickey).",
+                "Host key verification failed.",
+            ] {
+                let fixture = Fixture::new(&format!(
+                    "printf 'boot %s\\n' \"$$\" >> \"$journal\"; IFS= read -r request; printf '%s\\n' '{permanent_diag}' >&2; exit 255"
+                ));
+                let client = fixture.client(IDLE_TIMEOUT, Duration::from_secs(2));
+                assert!(matches!(rpc(&client, "hello"), Err(Error::Transport(_))));
+                assert_eq!(
+                    fixture.boots().len(),
+                    1,
+                    "permanent error {permanent_diag} must never retry"
+                );
+                drop(client);
+            }
+
+            let warning_and_missing = Fixture::new(
+                "printf 'boot %s\\n' \"$$\" >> \"$journal\"; IFS= read -r request; exec >&-; sleep 0.03; printf '%s\\n%s\\n' \"Warning: Permanently added 'remote-host' (ED25519) to the list of known hosts.\" 'protocol-analyzer-agent: No such file or directory (os error 2)' >&2; exit 1",
+            );
+            let client = warning_and_missing.client(IDLE_TIMEOUT, Duration::from_secs(2));
+            assert_eq!(rpc(&client, "hello"), Err(Error::ServiceUnavailable));
+            assert_eq!(warning_and_missing.boots().len(), 1);
+            drop(client);
         }
     }
 }

@@ -122,40 +122,70 @@ pub(crate) fn is_main_window_title(title: &str) -> bool {
     let trimmed = title.trim();
     !trimmed.is_empty()
         && trimmed != "报文详情"
+        && trimmed != "Packet Inspector"
         && (trimmed.contains("Pakt") || trimmed.contains("Protocol Analyzer"))
 }
 
 #[cfg(windows)]
 mod win32 {
     use std::{
-        ffi::c_void,
-        sync::atomic::{AtomicIsize, Ordering},
+        ffi::{c_void, OsString},
+        os::windows::ffi::OsStringExt,
+        path::PathBuf,
+        sync::{
+            atomic::{AtomicBool, AtomicIsize, Ordering},
+            Mutex,
+        },
     };
 
     type Hwnd = *mut c_void;
+    type Hdrop = *mut c_void;
     type Bool = i32;
     type Wparam = usize;
     type Lparam = isize;
     type Lresult = isize;
+    type WndProc = unsafe extern "system" fn(Hwnd, u32, Wparam, Lparam) -> Lresult;
 
     const SW_SHOW: i32 = 5;
     const SW_RESTORE: i32 = 9;
     const GW_OWNER: u32 = 4;
+    const GWLP_WNDPROC: i32 = -4;
     const GWL_STYLE: i32 = -16;
     const GWL_EXSTYLE: i32 = -20;
     const WS_CAPTION: u32 = 0x00C0_0000;
     const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
     const WM_GETTEXT: u32 = 0x000D;
     const WM_PAINT: u32 = 0x000F;
+    const WM_COPYGLOBALDATA: u32 = 0x0049;
+    const WM_COPYDATA: u32 = 0x004A;
+    const WM_NCDESTROY: u32 = 0x0082;
+    const WM_DROPFILES: u32 = 0x0233;
+    const MSGFLT_ALLOW: u32 = 1;
     const SMTO_ABORTIFHUNG: u32 = 0x0002;
     const TITLE_QUERY_TIMEOUT_MS: u32 = 50;
 
     static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+    static SUBCLASSED_HWND: AtomicIsize = AtomicIsize::new(0);
+    static ORIG_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+    static HAS_DROPPED_FILES: AtomicBool = AtomicBool::new(false);
+    static DROPPED_FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
     #[link(name = "kernel32")]
     extern "system" {
         fn GetCurrentProcessId() -> u32;
         fn GetCurrentThreadId() -> u32;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn RevokeDragDrop(hwnd: Hwnd) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn DragAcceptFiles(hwnd: Hwnd, accept: Bool);
+        fn DragQueryFileW(hdrop: Hdrop, file_index: u32, file_buf: *mut u16, buf_len: u32) -> u32;
+        fn DragFinish(hdrop: Hdrop);
     }
 
     #[link(name = "user32")]
@@ -167,6 +197,22 @@ mod win32 {
         fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
         fn GetWindow(hwnd: Hwnd, cmd: u32) -> Hwnd;
         fn GetWindowLongW(hwnd: Hwnd, index: i32) -> i32;
+        fn GetWindowLongPtrW(hwnd: Hwnd, index: i32) -> isize;
+        fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, new_long: isize) -> isize;
+        fn CallWindowProcW(
+            prev_wnd_func: isize,
+            hwnd: Hwnd,
+            msg: u32,
+            wparam: Wparam,
+            lparam: Lparam,
+        ) -> Lresult;
+        fn DefWindowProcW(hwnd: Hwnd, msg: u32, wparam: Wparam, lparam: Lparam) -> Lresult;
+        fn ChangeWindowMessageFilterEx(
+            hwnd: Hwnd,
+            message: u32,
+            action: u32,
+            change_filter_struct: *mut c_void,
+        ) -> Bool;
         fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, max_count: i32) -> i32;
         fn GetClassNameW(hwnd: Hwnd, class_name: *mut u16, max_count: i32) -> i32;
         fn SendMessageTimeoutW(
@@ -306,9 +352,121 @@ mod win32 {
         }
     }
 
+    unsafe fn collect_dropped_files(hdrop: Hdrop) {
+        let count = DragQueryFileW(hdrop, 0xFFFF_FFFF, std::ptr::null_mut(), 0);
+        if count == 0 {
+            return;
+        }
+        let mut paths = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            let len = DragQueryFileW(hdrop, index, std::ptr::null_mut(), 0);
+            if len == 0 || len > 65_535 {
+                continue;
+            }
+            let mut buf = vec![0u16; (len as usize) + 1];
+            let written = DragQueryFileW(hdrop, index, buf.as_mut_ptr(), buf.len() as u32);
+            if written > 0 {
+                let end = (written as usize).min(buf.len());
+                paths.push(PathBuf::from(OsString::from_wide(&buf[..end])));
+            }
+        }
+        if !paths.is_empty() {
+            if let Ok(mut queue) = DROPPED_FILES.lock() {
+                queue.extend(paths);
+                HAS_DROPPED_FILES.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    unsafe extern "system" fn drop_files_wnd_proc(
+        hwnd: Hwnd,
+        msg: u32,
+        wparam: Wparam,
+        lparam: Lparam,
+    ) -> Lresult {
+        if msg == WM_DROPFILES {
+            let hdrop = wparam as Hdrop;
+            if !hdrop.is_null() {
+                collect_dropped_files(hdrop);
+                DragFinish(hdrop);
+                PostMessageW(hwnd, WM_PAINT, 0, 0);
+            }
+            return 0;
+        }
+        let orig = ORIG_WNDPROC.load(Ordering::Acquire);
+        if msg == WM_NCDESTROY && SUBCLASSED_HWND.load(Ordering::Acquire) == hwnd as isize {
+            SUBCLASSED_HWND.store(0, Ordering::Release);
+        }
+        if orig != 0 {
+            CallWindowProcW(orig, hwnd, msg, wparam, lparam)
+        } else {
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+    }
+
+    unsafe fn install_uipi_drop_handler(hwnd: Hwnd) {
+        if hwnd.is_null() {
+            return;
+        }
+        let hwnd_raw = hwnd as isize;
+        if SUBCLASSED_HWND.load(Ordering::Acquire) == hwnd_raw {
+            return;
+        }
+        let mut win_pid: u32 = 0;
+        let win_tid = GetWindowThreadProcessId(hwnd, &mut win_pid);
+        if win_tid == 0 || win_tid != GetCurrentThreadId() {
+            return;
+        }
+
+        // Allow WM_DROPFILES and related drag messages from Medium-IL Explorer
+        // across Windows UIPI when the workbench runs elevated as Administrator.
+        for msg in [WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA] {
+            ChangeWindowMessageFilterEx(hwnd, msg, MSGFLT_ALLOW, std::ptr::null_mut());
+        }
+
+        // Revoke winit's OLE IDropTarget (blocked by UIPI from unelevated Explorer)
+        // and switch the window to shell WM_DROPFILES delivery.
+        let _ = RevokeDragDrop(hwnd);
+        DragAcceptFiles(hwnd, 1);
+
+        let new_proc: WndProc = drop_files_wnd_proc;
+        let new_proc_addr = new_proc as usize as isize;
+        let current = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
+        if current == 0 || current == new_proc_addr {
+            SUBCLASSED_HWND.store(hwnd_raw, Ordering::Release);
+            return;
+        }
+        ORIG_WNDPROC.store(current, Ordering::Release);
+        let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, new_proc_addr);
+        if prev != 0 {
+            if prev != new_proc_addr {
+                ORIG_WNDPROC.store(prev, Ordering::Release);
+            }
+            SUBCLASSED_HWND.store(hwnd_raw, Ordering::Release);
+        }
+    }
+
     pub(super) fn record_main_window() {
         unsafe {
-            let _ = find_main_window();
+            if let Some(hwnd) = find_main_window() {
+                install_uipi_drop_handler(hwnd);
+            }
+        }
+    }
+
+    pub(super) fn take_dropped_files() -> Vec<PathBuf> {
+        if !cfg!(test) && SUBCLASSED_HWND.load(Ordering::Acquire) == 0 {
+            record_main_window();
+        }
+        if !HAS_DROPPED_FILES.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        match DROPPED_FILES.lock() {
+            Ok(mut queue) => {
+                HAS_DROPPED_FILES.store(false, Ordering::Release);
+                std::mem::take(&mut *queue)
+            }
+            Err(_) => Vec::new(),
         }
     }
 
@@ -363,12 +521,27 @@ pub(crate) fn wake_hidden_native_window() {
     win32::wake_hidden();
 }
 
+/// Drain any files dropped onto the native window via Win32 `WM_DROPFILES`
+/// (supports drag-and-drop from unelevated Explorer into an elevated workbench
+/// where UIPI blocks OLE `IDropTarget`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn take_dropped_files() -> Vec<std::path::PathBuf> {
+    #[cfg(windows)]
+    {
+        win32::take_dropped_files()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 #[cfg(not(any(target_os = "macos", windows)))]
 fn bring_native_window_to_front() {}
 
 #[cfg(test)]
 mod tests {
-    use super::is_main_window_title;
+    use super::{is_main_window_title, take_dropped_files};
 
     #[test]
     fn main_window_title_filter_rejects_detached_inspector_and_empty_titles() {
@@ -380,5 +553,10 @@ mod tests {
         assert!(!is_main_window_title(""));
         assert!(!is_main_window_title("   "));
         assert!(!is_main_window_title("Settings"));
+    }
+
+    #[test]
+    fn take_dropped_files_starts_empty() {
+        assert!(take_dropped_files().is_empty());
     }
 }

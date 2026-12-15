@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release tag (e.g. v0.21.13). Leave blank to infer from ProtocolAnalyzer.rc."
+        description: "Release tag (e.g. v0.21.14). Leave blank to infer from ProtocolAnalyzer.rc."
         required: false
         type: string
       draft:

@@ -32,7 +32,12 @@ pub(super) fn caption_slot(ui: &mut Ui, width: f32, text: &str, right: bool) -> 
     // This is a visual correction inside the original slot, never an
     // adjustment to the hit area or to the neighbouring action's position.
     let sample = if text.ends_with('%') { "88.8%" } else { text };
-    let dy = Size::Compact.caption_shift(ui, sample, "取消");
+    let reference = if crate::i18n::is_en(ui.ctx()) {
+        "Cancel"
+    } else {
+        "取消"
+    };
+    let dy = Size::Compact.caption_shift(ui, sample, reference);
     let mut slot = ui.new_child(
         UiBuilder::new()
             .max_rect(rect.translate(egui::vec2(0., dy)))

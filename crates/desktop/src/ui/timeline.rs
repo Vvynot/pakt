@@ -2285,7 +2285,7 @@ impl Analyzer {
                     inner_w = inner_w.max(g.size().x);
                     inner_h += row_gap + g.size().y;
                 }
-                inner_w = inner_w.max(hint_g.size().x).min(248.0);
+                inner_w = inner_w.max(hint_g.size().x).min(320.0);
                 inner_h += row_gap + 1.0 + hint_g.size().y;
 
                 let card = place_card(Vec2::new(inner_w, inner_h));
@@ -2807,15 +2807,60 @@ impl Analyzer {
                 (None, None) => RemotePlotState::Pending,
             };
             match state {
-                RemotePlotState::Painted(data) => plot_ui::StableGrid {
-                    start: data
+                RemotePlotState::Painted(data) => {
+                    let start = data
                         .start_ns
                         .checked_sub(data.origin_ns)
                         .unwrap_or_default() as f64
-                        / 1e9,
-                    step: data.width_ns as f64 / 1e9,
-                    bins: data.bins,
-                },
+                        / 1e9;
+                    let step = data.width_ns as f64 / 1e9;
+                    if source.is_local_paged && !overview {
+                        let end = start + step * data.bins as f64;
+                        let target_end = latest.unwrap_or(source.bounds.1).min(range.1);
+                        if target_end - end > step.max(0.5) * 4.0 && range.1 > range.0 {
+                            let to_x = |t: f64| {
+                                rect.left()
+                                    + ((t - range.0) / (range.1 - range.0)) as f32 * rect.width()
+                            };
+                            let tail_left = to_x(end).clamp(rect.left(), rect.right());
+                            let tail_right = to_x(target_end).clamp(rect.left(), rect.right());
+                            let tail_w = tail_right - tail_left;
+                            let galley = painter.layout_no_wrap(
+                                crate::i18n::tr(ui.ctx(), "Updating…", "正在更新…").to_owned(),
+                                egui::FontId::proportional(10.0),
+                                theme::MUTED,
+                            );
+                            let pill_w = galley.size().x + 12.0;
+                            let pill_h = galley.size().y + 6.0;
+                            if tail_w >= pill_w + 8.0 && rect.height() >= pill_h + 6.0 {
+                                let pill = Rect::from_center_size(
+                                    Pos2::new((tail_left + tail_right) * 0.5, rect.center().y),
+                                    Vec2::new(pill_w, pill_h),
+                                );
+                                painter.rect(
+                                    pill,
+                                    6.0,
+                                    with_alpha(theme::CANVAS, 224),
+                                    Stroke::new(1.0_f32, theme::HAIRLINE),
+                                    egui::StrokeKind::Inside,
+                                );
+                                painter.galley(
+                                    Pos2::new(
+                                        pill.center().x - galley.size().x * 0.5,
+                                        pill.center().y - galley.size().y * 0.5,
+                                    ),
+                                    galley,
+                                    theme::MUTED,
+                                );
+                            }
+                        }
+                    }
+                    plot_ui::StableGrid {
+                        start,
+                        step,
+                        bins: data.bins,
+                    }
+                }
                 RemotePlotState::Unavailable(reason) => {
                     painter.text(
                         rect.center(),
@@ -3281,7 +3326,9 @@ impl Analyzer {
                     egui::FontId::proportional(10.0),
                     TEAL,
                 );
-                let size = galley.size();
+                let pad_x = 6.0;
+                let pad_y = 3.0;
+                let size = Vec2::new(galley.size().x + pad_x * 2.0, galley.size().y + pad_y * 2.0);
                 let min_left = rect.left() + 4.0;
                 let max_left = (rect.right() - 4.0 - size.x).max(min_left);
                 let mut left = (x - 5.0 - size.x).clamp(min_left, max_left);
@@ -3303,7 +3350,22 @@ impl Analyzer {
                         }
                     }
                 }
-                painter.galley(Pos2::new(left, top), galley, TEAL);
+                let badge = Rect::from_min_size(Pos2::new(left, top), size);
+                painter.rect(
+                    badge,
+                    5.0,
+                    Color32::from_rgb(236, 252, 247),
+                    Stroke::new(1.0_f32, TEAL),
+                    egui::StrokeKind::Inside,
+                );
+                painter.galley(
+                    Pos2::new(
+                        badge.center().x - galley.size().x * 0.5,
+                        badge.center().y - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    TEAL,
+                );
             }
         }
         let is_remote_only = remote.as_ref().is_some_and(|source| !source.is_local_paged);

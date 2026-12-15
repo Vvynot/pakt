@@ -1332,6 +1332,11 @@ struct TimelineTracksFilterKey {
 #[derive(Default)]
 struct TimelineTracksMemo {
     paged_geometry: std::collections::HashMap<TrackScope, timeline_ui::TimelineProtocolGeometry>,
+    paged_bins: std::collections::HashMap<TrackScope, timeline_ui::TimelineProtocolBins>,
+    animating: bool,
+    visible: bool,
+    visibility_pass: Option<u64>,
+    settled_height: Option<(u64, f32)>,
     generation: u64,
     section: u32,
     catalog_revision: (u64, usize),
@@ -1348,7 +1353,13 @@ struct TimelineTracksMemo {
 
 impl TimelineTracksMemo {
     fn clear(&mut self) {
+        let animating = self.animating;
+        let visible = self.visible;
+        let visibility_pass = self.visibility_pass;
         *self = Self::default();
+        self.animating = animating;
+        self.visible = visible;
+        self.visibility_pass = visibility_pass;
     }
 }
 
@@ -1852,6 +1863,9 @@ impl Analyzer {
         }
         provider.pause_hidden_summary_wakeups(facets_visible && facets_sync_ok, analytics_visible);
         provider.request_local_packet_count(self.playing);
+        if self.main_view != MainView::Packets {
+            provider.packet_area = None;
+        }
         provider.poll(ctx);
         if let Err(error) = provider.resolve_selected_jump() {
             provider.error = Some(error);
@@ -5428,18 +5442,77 @@ impl Analyzer {
                         self.replay_controls(ui);
                     }
                     let progress = self.tracks_visibility(ui.ctx());
-                    if progress > 0.0 {
-                        let remaining = ctx.available_rect().bottom() - ui.cursor().top();
-                        let height = workspace_layout::tracks_height(
-                            remaining,
-                            self.filter_panel_open && self.main_view == MainView::Packets,
-                        );
-                        self.timeline_tracks_with_height(ui, height * progress);
-                    } else if let Some(p) =
-                        self.viewport_provider.as_mut().filter(|p| p.is_local())
-                    {
-                        p.close_catalog();
-                        self.timeline_tracks_memo.paged_geometry.clear();
+                    let remaining = ctx.available_rect().bottom() - ui.cursor().top();
+                    let target_h = workspace_layout::tracks_height(
+                        remaining,
+                        self.filter_panel_open && self.main_view == MainView::Packets,
+                    );
+                    let anim_h = self
+                        .timeline_tracks_memo
+                        .settled_height
+                        .filter(|(gen, h)| *gen == self.session_generation && *h > 0.0)
+                        .map_or(target_h, |(_, h)| h.min(target_h));
+                    let visible_h = anim_h * progress;
+                    let show_tracks = if self.timeline_tracks_expanded {
+                        progress > 0.0
+                    } else {
+                        visible_h >= 1.0
+                    };
+                    let target = if self.timeline_tracks_expanded {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    self.timeline_tracks_memo.visible = show_tracks;
+                    self.timeline_tracks_memo.visibility_pass = Some(ui.ctx().cumulative_pass_nr());
+                    self.timeline_tracks_memo.animating = if show_tracks {
+                        (progress - target).abs() > 1e-4
+                    } else {
+                        self.timeline_tracks_expanded && progress < 1.0
+                    };
+                    if show_tracks {
+                        if self.timeline_tracks_expanded && progress >= 1.0 {
+                            let before_y = ui.cursor().top();
+                            self.timeline_tracks_with_height(ui, target_h);
+                            let used_h = (ui.cursor().top() - before_y).clamp(1.0, target_h);
+                            self.timeline_tracks_memo.settled_height =
+                                Some((self.session_generation, used_h));
+                        } else {
+                            let width = ui.available_width().max(0.0);
+                            let (rect, _) = ui.allocate_exact_size(
+                                Vec2::new(width, visible_h),
+                                egui::Sense::hover(),
+                            );
+                            let mut tracks_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .id_salt(("timeline-tracks-container", self.session_generation))
+                                    .max_rect(Rect::from_min_size(
+                                        rect.min,
+                                        Vec2::new(rect.width(), target_h),
+                                    ))
+                                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                            );
+                            tracks_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                            self.timeline_tracks_with_height(&mut tracks_ui, target_h);
+                        }
+                    } else {
+                        if !self.indexed_lanes.is_empty() {
+                            self.indexed_lanes.clear();
+                            let selected = match self.track_scope {
+                                TrackScope::Custom(id) | TrackScope::RecordedName(id, _) => {
+                                    Some(id)
+                                }
+                                _ => None,
+                            };
+                            self.session.set_custom_track_demand(selected);
+                        }
+                        if let Some(p) =
+                            self.viewport_provider.as_mut().filter(|p| p.is_local())
+                        {
+                            p.close_catalog();
+                            self.timeline_tracks_memo.paged_geometry.clear();
+                            self.timeline_tracks_memo.paged_bins.clear();
+                        }
                     }
                     if before != (self.view, self.selection, self.overview_context) {
                         ui.ctx().request_repaint();
@@ -5563,10 +5636,17 @@ impl Analyzer {
         );
         let mut canvas = ui.available_rect_before_wrap();
         if progress > 0.0 {
+            let tracks_open = if self.timeline_tracks_memo.visibility_pass
+                == Some(ctx.cumulative_pass_nr())
+            {
+                self.timeline_tracks_memo.visible
+            } else {
+                self.tracks_visibility(&ctx) > 0.0
+            };
             let split = workspace_layout::Workspace {
                 view: self.main_view,
                 screen_height: ctx.screen_rect().height(),
-                expanded: self.timeline_tracks_expanded || self.replay_active,
+                expanded: tracks_open || self.replay_active,
                 indexed: self.viewport_provider.as_ref().is_some_and(|p| p.is_local()),
                 editing_track: matches!(self.track_scope, TrackScope::Custom(id)
                     if self.custom_track(id).is_some_and(|t| t.flow_key.is_none())),
@@ -6244,11 +6324,6 @@ impl Analyzer {
         let phase = self.capture.phase();
         let mut start_rect = None;
         let mut stop_rect = None;
-        let primary_color = if phase == platform::CapturePhase::Idle {
-            theme::ACCENT
-        } else {
-            theme::ERROR
-        };
         let lang = crate::i18n::current(ctx);
         let label = match phase {
             platform::CapturePhase::Idle if busy => crate::i18n::t(lang, "Working…", "正在处理…"),
@@ -6256,14 +6331,14 @@ impl Analyzer {
             platform::CapturePhase::Capturing => crate::i18n::t(lang, "Stop Capture", "停止采集"),
             _ => phase.button_localized(lang),
         };
-        let primary = theme::prominent_action(
-            ui,
-            label,
-            phase != platform::CapturePhase::Stopping
-                && (phase != platform::CapturePhase::Idle
-                    || (!busy && self.open_rx.is_none() && self.capture_save.is_none())),
-            primary_color,
-        );
+        let enabled = phase != platform::CapturePhase::Stopping
+            && (phase != platform::CapturePhase::Idle
+                || (!busy && self.open_rx.is_none() && self.capture_save.is_none()));
+        let primary = if phase == platform::CapturePhase::Idle {
+            theme::prominent_action(ui, label, enabled, theme::ACCENT)
+        } else {
+            theme::soft_danger_action(ui, label, enabled, true)
+        };
         if phase == platform::CapturePhase::Idle {
             primary.clone().on_hover_ui(|ui| {
                 ui.label(if self.capture.interface.is_empty() {
@@ -6688,26 +6763,45 @@ impl Analyzer {
 
     fn show_paged_query_issue(
         ui: &mut egui::Ui,
-        provider: &viewport_provider::ViewportProvider,
+        provider: &mut viewport_provider::ViewportProvider,
     ) -> bool {
         let Some(error) = provider.filter_error.as_ref().or(provider.error.as_ref()) else {
             return false;
         };
-        let guidance = if provider.filter_error.is_some() {
-            "如果筛选条件不受分页模式支持，请调整筛选后重试。"
+        let lang = crate::i18n::current(ui.ctx());
+        let is_filter_error = provider.filter_error.is_some();
+        let guidance = if is_filter_error {
+            crate::i18n::t(
+                lang,
+                "If a filter condition is not supported in paged mode, adjust the filter and try again.",
+                "如果筛选条件不受分页模式支持，请调整筛选后重试。",
+            )
         } else {
-            "请稍后重试，或重新打开当前来源。"
+            crate::i18n::t(
+                lang,
+                "Try again in a moment, or reopen the current source.",
+                "请稍后重试，或重新打开当前来源。",
+            )
         };
-        theme::show_ui_issue(
+        let retry_label = (!is_filter_error).then(|| crate::i18n::t(lang, "Retry", "重试"));
+        if theme::show_ui_issue(
             ui,
             "paged-query",
             &theme::UiIssue {
-                title: "无法查询当前分页范围".into(),
+                title: crate::i18n::t(
+                    lang,
+                    "Unable to query paged range",
+                    "无法查询当前分页范围",
+                )
+                .into(),
                 guidance: Some(guidance.into()),
                 technical_detail: Some(error.clone()),
             },
-            None,
-        );
+            retry_label,
+        ) {
+            provider.retry();
+            ui.ctx().request_repaint();
+        }
         true
     }
 
@@ -7342,6 +7436,15 @@ impl Analyzer {
         let options = topology_ui::indexed::options(ctx);
         let mut layout = topology_ui::indexed::Layout::adaptive(canvas, options.rank);
         layout.mode = options.mode;
+        if self.timeline_tracks_memo.animating {
+            if let Some(cache) = self.topology_cache.as_ref() {
+                if cache.key.layout.mode == layout.mode
+                    && cache.key.layout.rank == layout.rank
+                {
+                    layout = cache.key.layout;
+                }
+            }
+        }
         let generation = self.session_generation;
         let exclude_disabled_reason = self.topology_exclude_disabled_reason();
         workbench_integration::sync_packet_filter(ctx, generation, &self.packet_filters);
@@ -7685,7 +7788,13 @@ impl Analyzer {
         self.set_custom_track_status_bar(id, true);
         self.reveal_custom_track=Some(id);
         self.timeline_tracks_expanded=true;
-        theme::push_toast(ctx,theme::ToastKind::Success,format!("已钉选监控：{}", self.custom_track(id).unwrap().display_name()));
+        let name = self.custom_track(id).unwrap().display_name();
+        let message = if crate::i18n::is_en(ctx) {
+            format!("Pinned monitor: {name}")
+        } else {
+            format!("已钉选监控：{name}")
+        };
+        theme::push_toast(ctx, theme::ToastKind::Success, message);
     }
 
     fn apply_topology_action(
@@ -7714,7 +7823,16 @@ impl Analyzer {
             Projected(subject, intent) => {
                 use topology_ui::subject::Intent;
                 let Ok(condition)=subject.filter() else{
-                    theme::push_toast(ctx,theme::ToastKind::Warning,"无法确认节点，请刷新拓扑".to_owned());return
+                    theme::push_toast(
+                        ctx,
+                        theme::ToastKind::Warning,
+                        crate::i18n::tr(
+                            ctx,
+                            "Unable to confirm node; refresh the topology",
+                            "无法确认节点，请刷新拓扑",
+                        ),
+                    );
+                    return
                 };
                 match intent {
                     Intent::Toggle | Intent::Exclude => subject.toggle(&self.packet_filters,intent==Intent::Exclude),
@@ -7822,7 +7940,15 @@ impl Analyzer {
                     self.jump_to_frame(ctx, sample_frame, false);
                 } else {
                     self.activate_frame(sample_frame);
-                    theme::push_toast(ctx, theme::ToastKind::Warning, "代表帧在当前筛选之外");
+                    theme::push_toast(
+                        ctx,
+                        theme::ToastKind::Warning,
+                        crate::i18n::tr(
+                            ctx,
+                            "Representative frame is outside the current filter",
+                            "代表帧在当前筛选之外",
+                        ),
+                    );
                     ctx.request_repaint();
                 }
                 return;
@@ -7905,7 +8031,7 @@ impl Analyzer {
             }
         }
         let query_failed =
-            Self::show_paged_query_issue(ui, self.viewport_provider.as_ref().unwrap());
+            Self::show_paged_query_issue(ui, self.viewport_provider.as_mut().unwrap());
         match mode {
             AnalysisMode::Diagnostics => {
                 self.summary_hover_lock.clear();
@@ -8455,7 +8581,7 @@ impl Analyzer {
         self.evidence_section(ui);
         let mode = self.diagnostics_mode;
         if review && !self.diagnostics_summary {
-            if !Self::show_paged_query_issue(ui, self.viewport_provider.as_ref().unwrap()) {
+            if !Self::show_paged_query_issue(ui, self.viewport_provider.as_mut().unwrap()) {
                 self.review_view(ui);
             }
             return;
@@ -8569,16 +8695,21 @@ impl Analyzer {
             }
         }
         if local_pages {
-            let provider = self.viewport_provider.as_ref().unwrap();
-            let has_preview = || {
-                self.paged_live_preview()
+            let paged_preview = self.paged_live_preview();
+            let (rows_empty, has_preview, rows_pending, through_id) = {
+                let provider = self.viewport_provider.as_ref().unwrap();
+                let has_preview = paged_preview
                     && provider
                         .local_section()
-                        .is_some_and(|section| !provider.live_tail_newest_rows(section, 1).is_empty())
+                        .is_some_and(|section| !provider.live_tail_newest_rows(section, 1).is_empty());
+                (
+                    provider.rows.is_empty(),
+                    has_preview,
+                    provider.rows_pending(),
+                    provider.through_id,
+                )
             };
-            if provider.rows.is_empty() && !has_preview() {
-                let rows_pending = provider.rows_pending();
-                let through_id = provider.through_id;
+            if rows_empty && !has_preview {
                 let columns = packet_list::ColumnWidths::new(
                     ui,
                     usize::try_from(through_id).unwrap_or(usize::MAX),
@@ -8588,7 +8719,7 @@ impl Analyzer {
                 if let Some(index) = self.selected.filter(|_| self.drawer_open) {
                     Self::missing_packet_notice(ui, index, 0);
                 }
-                if Self::show_paged_query_issue(ui, provider) {
+                if Self::show_paged_query_issue(ui, self.viewport_provider.as_mut().unwrap()) {
                     return;
                 }
                 if rows_pending {
@@ -10391,6 +10522,11 @@ impl Analyzer {
 
     fn switch_main_view(&mut self, ctx: &egui::Context, view: MainView) {
         self.main_view = view;
+        if view != MainView::Packets {
+            if let Some(provider) = self.viewport_provider.as_mut() {
+                provider.packet_area = None;
+            }
+        }
         ctx.data_mut(|data| {
             data.insert_temp(
                 egui::Id::new(("show-all-packets", self.session_generation)),
@@ -10563,13 +10699,35 @@ impl Analyzer {
     }
 
     fn workspace_transient_open(&self, ctx: &egui::Context) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let storage_confirm_open = self.show_settings
+            && (self.storage_reviewed_release.is_some()
+                || self.storage_draft.automatic_confirmation_pending);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        let storage_confirm_open = false;
         self.pending.is_some()
             || self.pending_selection_export.is_some()
+            || storage_confirm_open
             || ctx.data(|d| {
                 d.get_temp::<bool>(egui::Id::new("structured-filter-popup-open"))
                     .unwrap_or(false)
             })
             || workspace_popup_open(ctx)
+    }
+
+    fn clear_pending_storage_confirmations(&mut self) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            self.storage_reviewed_release = None;
+            if self.storage_draft.automatic_confirmation_pending {
+                self.storage_auto_pending_config = None;
+                self.storage_draft.automatic_confirmation_pending = false;
+                self.storage_draft.automatic_retention = self
+                    .managed_config
+                    .as_ref()
+                    .is_some_and(|config| config.automatic_retention);
+            }
+        }
     }
 
     fn workspace_keyboard_blocked(&self, ctx: &egui::Context) -> bool {
@@ -10639,6 +10797,7 @@ impl Analyzer {
         }
         if self.show_settings {
             self.show_settings = false;
+            self.clear_pending_storage_confirmations();
         } else if self.show_custom_tracks {
             self.show_custom_tracks = false;
             self.renaming_custom_track = None;
@@ -10680,14 +10839,18 @@ impl Analyzer {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.command_palette.open || self.show_settings || self.workspace_transient_open(ctx) {
+        if self.command_palette.open
+            || self.show_settings
+            || self.show_custom_tracks
+            || self.workspace_transient_open(ctx)
+        {
             return;
         }
         let consume = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key));
         if consume(egui::Key::K) {
             self.command_palette.open_fresh();
             ctx.request_repaint();
-        } else if consume(egui::Key::F) {
+        } else if !self.awaiting_input() && consume(egui::Key::F) {
             self.focus_packet_search(ctx);
         }
     }
@@ -10787,7 +10950,11 @@ impl Analyzer {
 
     fn toggle_raw_bytes_drawer(&mut self, ctx: &egui::Context) {
         if self.selected.is_none() {
-            theme::push_toast(ctx, theme::ToastKind::Info, "请先选择一条报文");
+            theme::push_toast(
+                ctx,
+                theme::ToastKind::Info,
+                crate::i18n::tr(ctx, "Select a packet first", "请先选择一条报文"),
+            );
             return;
         }
         let raw_id = egui::Id::new(inspector_ui::RAW_BYTES_DRAWER_ID_KEY);
@@ -10886,15 +11053,19 @@ impl Analyzer {
                 self.focused_selection = None;
                 self.set_scope(TrackScope::Overall);
                 self.clear_packet_filters(ctx);
-                theme::push_toast(ctx, theme::ToastKind::Info, "已清空所有过滤条件");
+                theme::push_toast(
+                    ctx,
+                    theme::ToastKind::Info,
+                    crate::i18n::tr(ctx, "Cleared all filters", "已清空所有过滤条件"),
+                );
             }
             Command::ToggleRemote => {
+                self.show_settings = false;
+                self.clear_pending_storage_confirmations();
                 if !self.remote.open {
-                    self.show_settings = false;
                     self.drawer_open = false;
                     self.remote.open = true;
                 } else {
-                    self.show_settings = false;
                     self.remote.open = false;
                 }
                 ctx.request_repaint();
@@ -11218,7 +11389,12 @@ impl Analyzer {
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         self.show_drag_drop_overlay(ctx);
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        let mut dropped: Vec<PathBuf> = ctx
+            .input(|i| i.raw.dropped_files.clone())
+            .into_iter()
+            .filter_map(|file| file.path)
+            .collect();
+        dropped.extend(crate::platform_window::take_dropped_files());
         if dropped.is_empty() {
             return;
         }
@@ -11234,7 +11410,7 @@ impl Analyzer {
             self.status = "正在处理当前文件任务，请稍候。".into();
             return;
         }
-        let Some(path) = dropped.into_iter().find_map(|file| file.path) else {
+        let Some(path) = dropped.into_iter().next() else {
             return;
         };
         if !Self::is_capture_drop_path(&path) {
@@ -12990,6 +13166,7 @@ impl Analyzer {
             self.paged_timeline_tracks(ui,height,apps_enabled,processes_enabled);
             return;
         }
+        let collapsing = !self.timeline_tracks_expanded && self.timeline_tracks_memo.animating;
         let pixel_bins = density_bins(
             (ui.available_width() - timeline_ui::track_gutter(ui.available_width())).max(1.0),
             ui.ctx().pixels_per_point(),
@@ -13000,7 +13177,9 @@ impl Analyzer {
             self.view,
             self.session.time_bounds(self.session.active_section),
         );
-        IndexedCatalog::refresh(&mut self.indexed_catalog, &self.session);
+        if !collapsing || self.indexed_catalog.is_none() {
+            IndexedCatalog::refresh(&mut self.indexed_catalog, &self.session);
+        }
         let (catalog_section, catalog_revision) = {
             let catalog = self.indexed_catalog.as_ref().expect("catalog initialized");
             (catalog.section, catalog.revision)
@@ -13009,9 +13188,10 @@ impl Analyzer {
             self.timeline_tracks_memo.clear();
             self.timeline_tracks_memo.generation = self.session_generation;
         }
-        let catalog_changed = self.timeline_tracks_memo.section != catalog_section
-            || self.timeline_tracks_memo.catalog_revision != catalog_revision
-            || (apps_enabled && !self.timeline_tracks_memo.apps_registered);
+        let catalog_changed = !collapsing
+            && (self.timeline_tracks_memo.section != catalog_section
+                || self.timeline_tracks_memo.catalog_revision != catalog_revision
+                || (apps_enabled && !self.timeline_tracks_memo.apps_registered));
         if catalog_changed {
             let keys = &self
                 .indexed_catalog
@@ -13069,6 +13249,14 @@ impl Analyzer {
             .iter()
             .filter(|track| track.visible)
             .filter(|track| {
+                if collapsing {
+                    return self.show_idle_tracks
+                        || selected_custom == Some(track.id)
+                        || self
+                            .indexed_lanes
+                            .iter()
+                            .any(|lane| lane.scope == track.scope());
+                }
                 let ready = self.session.custom_track_ready(track.id);
                 let activity = if ready {
                     activity_range.map(|range| {
@@ -13112,7 +13300,7 @@ impl Analyzer {
             show_idle_tracks: self.show_idle_tracks,
             track_scope: self.track_scope.clone(),
         };
-        if self.timeline_tracks_memo.filtered_key.as_ref() != Some(&filter_key) {
+        if !collapsing && self.timeline_tracks_memo.filtered_key.as_ref() != Some(&filter_key) {
             let keys = &self
                 .indexed_catalog
                 .as_ref()
@@ -13349,6 +13537,10 @@ impl Analyzer {
             );
         } else if !keys.is_empty() && application_keys.is_empty() && custom.is_empty() {
             ui.label(egui::RichText::new("视窗内没有活动轨道").small().weak());
+        }
+        if collapsing {
+            self.apply_lane_action(ui, range, track_action);
+            return;
         }
         self.indexed_lanes
             .retain(|lane| visible.contains(&lane.scope));
@@ -15116,10 +15308,24 @@ impl Analyzer {
             crate::platform_window::cancel_close_and_reveal(ctx);
             self.status = "正在保存索引会话，请等待完成。".into();
         }
+        let indexed_export_busy = self
+            .opened_index
+            .as_ref()
+            .is_some_and(IndexedArchive::export_in_progress);
+        if close_requested && indexed_export_busy {
+            crate::platform_window::cancel_close_and_reveal(ctx);
+            self.status = crate::i18n::tr(
+                ctx,
+                "Exporting indexed capture range; please wait until it finishes.",
+                "正在导出索引时段，请等待完成。",
+            )
+            .into();
+        }
         let close_ready = close_requested
             && self.selection_export_rx.is_none()
             && self.analysis_report_jobs.is_empty()
             && self.indexed_save_rx.is_none()
+            && !indexed_export_busy
             && !capture_active;
         if close_ready && !self.unsaved {
             self.drawer_presenter.shutdown();
@@ -15135,9 +15341,13 @@ impl Analyzer {
         }
         if let Some(action) = self.pending {
             let lang = crate::i18n::current(ctx);
-            theme::surfaces::modal(ctx, "unsaved-capture").show(ctx, |ui| {
-                ui.heading(crate::i18n::t(lang, "Unsaved Capture", "抓包尚未保存"));
-                ui.label(match action {
+            let _ = theme::surfaces::modal(ctx, "unsaved-capture").show(ctx, |ui| {
+                theme::surfaces::dialog_header(
+                    ui,
+                    380.,
+                    crate::i18n::t(lang, "Unsaved Capture", "抓包尚未保存"),
+                );
+                let message = match action {
                     Action::Start => crate::i18n::t(
                         lang,
                         "Save the current capture before starting a new one?",
@@ -15153,36 +15363,50 @@ impl Analyzer {
                         "Save the current capture before replacing it?",
                         "替换当前数据前，是否保存抓包？",
                     ),
-                });
-                theme::surfaces::actions(ui, |ui| {
-                    if ui
-                        .add(theme::control_button(crate::i18n::t(
-                            lang,
-                            "Save Capture…",
-                            "另存抓包…",
-                        )))
+                };
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(message)
+                            .size(theme::CAPTION_TEXT_SIZE)
+                            .color(theme::MUTED),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(theme::metrics::CONTROL_GAP);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        theme::control_row(ui);
+                        if theme::prominent_action(
+                            ui,
+                            crate::i18n::t(lang, "Save Capture…", "另存抓包…"),
+                            true,
+                            theme::ACCENT,
+                        )
                         .clicked()
-                        && self.save_dialog(ctx, Some(action))
-                    {
-                        self.pending = None;
-                    }
-                    if ui
-                        .add(theme::control_button(crate::i18n::t(
-                            lang,
-                            "Don't Save",
-                            "不保存",
-                        )))
-                        .clicked()
-                    {
-                        self.pending = None;
-                        self.execute_action(action, ctx);
-                    }
-                    if ui
-                        .add(theme::control_button(crate::i18n::t(lang, "Cancel", "取消")))
-                        .clicked()
-                    {
-                        self.cancel_pending_action();
-                    }
+                            && self.save_dialog(ctx, Some(action))
+                        {
+                            self.pending = None;
+                        }
+                        if ui
+                            .add(theme::control_button(crate::i18n::t(
+                                lang,
+                                "Don't Save",
+                                "不保存",
+                            )))
+                            .clicked()
+                        {
+                            self.pending = None;
+                            self.execute_action(action, ctx);
+                        }
+                        if ui
+                            .add(theme::control_button(crate::i18n::t(
+                                lang, "Cancel", "取消",
+                            )))
+                            .clicked()
+                        {
+                            self.cancel_pending_action();
+                        }
+                    });
                 });
             });
             if self.pending.is_some()
@@ -15358,7 +15582,14 @@ impl Analyzer {
                 settings::Topic::Recording => {
                     if self.remote.open {
                         theme::surfaces::grouped_card(ui, None, |ui| {
-                            theme::caption(ui, "切换到本机后可设置本机采集与录制存储。");
+                            theme::caption(
+                                ui,
+                                crate::i18n::tr(
+                                    ui.ctx(),
+                                    "Switch to Local to configure local capture and recording storage.",
+                                    "切换到本机后可设置本机采集与录制存储。",
+                                ),
+                            );
                         });
                     } else {
                         self.capture_settings(ui);
@@ -15372,17 +15603,24 @@ impl Analyzer {
                 settings::Topic::Remote => self.remote_settings(ui),
             });
             self.show_settings = settings_open;
+            if !self.show_settings {
+                self.clear_pending_storage_confirmations();
+            }
             #[cfg(any(target_os = "macos", target_os = "linux"))]
-            let storage_intent = crate::recording_storage_view::show_confirmations(
-                ctx,
-                &self.storage_draft,
-                self.storage_reviewed_release.as_ref(),
-                capture_busy,
-                self.storage_release_review_rx.is_some()
-                    || self.storage_release_exec_rx.is_some()
-                    || self.storage_keep_rx.is_some(),
-            )
-            .or(storage_intent);
+            let storage_intent = if self.show_settings {
+                crate::recording_storage_view::show_confirmations(
+                    ctx,
+                    &self.storage_draft,
+                    self.storage_reviewed_release.as_ref(),
+                    capture_busy,
+                    self.storage_release_review_rx.is_some()
+                        || self.storage_release_exec_rx.is_some()
+                        || self.storage_keep_rx.is_some(),
+                )
+                .or(storage_intent)
+            } else {
+                storage_intent
+            };
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             if let Some(intent) = storage_intent {
                 use crate::recording_storage_view::RecordingStorageIntent;
@@ -15752,7 +15990,13 @@ impl Analyzer {
             ctx.request_repaint();
         }
         let waiting = self.awaiting_input();
-        let timeline_region = if waiting {Rect::NOTHING} else {self.show_workbench_timeline(ctx)};
+        let timeline_region = if waiting {
+            self.timeline_tracks_memo.animating = false;
+            self.timeline_tracks_memo.visible = false;
+            Rect::NOTHING
+        } else {
+            self.show_workbench_timeline(ctx)
+        };
         let throttle_live_scroll = self.follow_live
             && self.selection.is_none()
             && self.is_actively_streaming()
@@ -15874,7 +16118,9 @@ impl Analyzer {
         if let Some(cmd) = palette_command {
             self.execute_palette_command(ctx, cmd);
         }
-        self.handle_workspace_keyboard(ctx);
+        if !waiting {
+            self.handle_workspace_keyboard(ctx);
+        }
         remember_workspace_text_focus(ctx);
         if self.drawer_dismissal.frame_activated {
             ctx.request_repaint();
@@ -15887,6 +16133,11 @@ impl Analyzer {
             embedded_inspector_region,
         );
         if let Some((kind, message)) = self.pending_toast.take() {
+            let message = if message == "已恢复实时跟随" {
+                crate::i18n::tr(ctx, "Live follow resumed", "已恢复实时跟随").to_owned()
+            } else {
+                message
+            };
             theme::push_toast(ctx, kind, message);
         }
         theme::draw_toast_above(ctx, Some(status_bar_rect.top()));
@@ -16417,10 +16668,28 @@ impl SharedAnalyzer {
             self.feed = None;
             return;
         }
+        if let Some(provider) = remote
+            .viewport_provider
+            .as_mut()
+            .filter(|p| p.is_remote_indexed())
+        {
+            if !provider.source.profile_id.is_empty()
+                && provider.source.profile_id != self.local.remote.active_profile_id()
+            {
+                provider.reset_remote_bridge();
+            }
+        }
         if ctx
             .data_mut(|data| data.remove_temp::<bool>(egui::Id::new("remote-reload")))
             .unwrap_or(false)
         {
+            if let Some(provider) = remote
+                .viewport_provider
+                .as_mut()
+                .filter(|p| p.is_remote_indexed())
+            {
+                provider.reset_remote_bridge();
+            }
             self.feed = None;
             self.identity = None;
             self.feed_error = None;
@@ -16434,6 +16703,13 @@ impl SharedAnalyzer {
             .data_mut(|data| data.remove_temp::<bool>(egui::Id::new("remote-retry")))
             .unwrap_or(false);
         let Some((identity, count, connected)) = self.local.remote.selected_source() else {
+            if let Some(provider) = remote
+                .viewport_provider
+                .as_mut()
+                .filter(|p| p.is_remote_indexed())
+            {
+                provider.reset_remote_bridge();
+            }
             self.feed = None;
             remote.remote_complete = false;
             remote.remote_catching_up = false;
@@ -16451,6 +16727,9 @@ impl SharedAnalyzer {
         };
         let attached=remote.viewport_provider.as_ref().is_some_and(|p|p.is_remote_indexed());
         if attached && !connected {
+            if let Some(provider) = remote.viewport_provider.as_mut() {
+                provider.reset_remote_bridge();
+            }
             self.feed=None;
             self.status_needs_reconnect_restore=true;
             remote.remote_catching_up=false;
@@ -16797,12 +17076,20 @@ impl SharedAnalyzer {
         let pending_writes = self.local.capture_save.is_some()
             || self.local.selection_export_rx.is_some()
             || self.local.indexed_save_rx.is_some()
+            || self
+                .local
+                .opened_index
+                .as_ref()
+                .is_some_and(IndexedArchive::export_in_progress)
             || !self.local.analysis_report_jobs.is_empty()
             || self.local.remote.has_pending_download()
             || self.remote_pane.as_ref().is_some_and(|p| {
                 p.capture_save.is_some()
                     || p.selection_export_rx.is_some()
                     || p.indexed_save_rx.is_some()
+                    || p.opened_index
+                        .as_ref()
+                        .is_some_and(IndexedArchive::export_in_progress)
                     || !p.analysis_report_jobs.is_empty()
             });
         let has_unsaved = self.local.unsaved;
@@ -16949,11 +17236,6 @@ impl eframe::App for SharedAnalyzer {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         #[cfg(windows)]
         {
-            let remote_modal_id = egui::Id::new("review-remote-recording");
-            let modal_was_open = ctx.memory(|m| {
-                m.top_modal_layer()
-                    .is_some_and(|layer| layer.id == remote_modal_id)
-            });
             if !self.windows_tray_lifecycle.quit_requested
                 || self.windows_tray_lifecycle.force_quit
             {
@@ -16963,15 +17245,9 @@ impl eframe::App for SharedAnalyzer {
                 self.local.remote.review_close(ctx);
                 let _ = self.local.remote.take_close_cancelled();
             } else {
-                let close_before = ctx.input(|i| i.viewport().close_requested());
                 self.local.remote.review_close(ctx);
-                let close_after = ctx.input(|i| i.viewport().close_requested());
                 if self.local.remote.take_close_cancelled() {
                     self.windows_tray_lifecycle.cancel_quit();
-                } else if modal_was_open || (close_before && !close_after) {
-                    self.windows_tray_lifecycle.remote_modal_seen = true;
-                } else if close_before && close_after {
-                    self.windows_tray_lifecycle.remote_modal_seen = false;
                 }
                 if self.update_windows_tray(ctx) {
                     return;
@@ -17010,13 +17286,24 @@ impl eframe::App for SharedAnalyzer {
         } else {
             self.remote_pane.as_mut()
         };
-        let other_capture_saving=remote_writing || background.as_ref().is_some_and(|pane|
-            pane.capture_save.is_some() || pane.selection_export_rx.is_some() || pane.indexed_save_rx.is_some());
+        let other_capture_saving = remote_writing
+            || background.as_ref().is_some_and(|pane| {
+                pane.capture_save.is_some()
+                    || pane.selection_export_rx.is_some()
+                    || pane.indexed_save_rx.is_some()
+                    || pane
+                        .opened_index
+                        .as_ref()
+                        .is_some_and(IndexedArchive::export_in_progress)
+            });
         // A source switch must not detach the writer for the previous
         // workbench. Poll its result even when its controls are hidden.
         if let Some(background) = background {
             background.poll_selection_export();
             background.poll_indexed_save();
+            if let Some(index) = background.opened_index.as_mut() {
+                index.poll_export();
+            }
             background.poll_analysis_report(ctx, now_remote);
             if !background.analysis_report_jobs.is_empty()
                 && ctx.input(|i| i.viewport().close_requested())
@@ -17072,6 +17359,9 @@ impl eframe::App for SharedAnalyzer {
                             provider.sync_scopes(remote.view, remote.selection, filter)
                         {
                             provider.error = Some(error);
+                        }
+                        if remote.main_view != MainView::Packets {
+                            provider.packet_area = None;
                         }
                         provider.poll(ctx);
                         provider.frame.overview = provider.overview.clone();

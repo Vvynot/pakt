@@ -203,6 +203,11 @@ impl RemoteIndex {
             vlan: features.vlan,
         })
     }
+    pub(crate) fn reset_bridge(&self) {
+        let mut guard = self.bridge.lock();
+        *guard = None;
+    }
+
     pub(crate) fn preparation(&self) -> Option<(u64, u64)> {
         self.progress_after(Duration::from_millis(450))
     }
@@ -845,5 +850,35 @@ mod tests {
         assert!(
             matches!(reader.query(&request,||false),Err(Failure::Failed(text)) if text.contains("VLAN"))
         );
+    }
+
+    #[test]
+    fn reset_bridge_drops_cached_client_cleanly() {
+        let generation = "00112233445566778899aabbccddeeff";
+        let source = SourceId {
+            host: "remote-host".into(),
+            profile: "正式",
+            profile_id: String::new(),
+            generation: Some(generation.into()),
+            started_ns: None,
+            session: "test".into(),
+            interface: "lo".into(),
+        };
+        let reader = RemoteIndex::new(
+            source,
+            Profile::Official,
+            generation.into(),
+            None,
+            IndexFeatures::default(),
+        )
+        .unwrap();
+        assert!(reader.bridge.lock().is_none());
+        let client = Client::new("remote-host".into(), Profile::Official).unwrap();
+        *reader.bridge.lock() = Some(client);
+        assert!(reader.bridge.lock().is_some());
+        reader.reset_bridge();
+        assert!(reader.bridge.lock().is_none());
+        reader.reset_bridge();
+        assert!(reader.bridge.lock().is_none());
     }
 }

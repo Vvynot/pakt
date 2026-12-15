@@ -70,11 +70,8 @@ impl TimeBounds {
                 })
                 .ok_or_else(|| "视窗时间超出范围".into())
         };
-        let start_ns = convert(start, false)?.max(low);
-        let end_ns = convert(end, true)?.min(high);
-        if end_ns <= start_ns {
-            return Err("视窗不包含远端会话范围".into());
-        }
+        let start_ns = convert(start, false)?.clamp(low, high.saturating_sub(1));
+        let end_ns = convert(end, true)?.max(start_ns + 1).min(high);
         Ok(Scope {
             local_section: None,
             through_id,
@@ -428,6 +425,15 @@ mod tests {
             i128::from(u64::MAX) + 1
         );
         assert!(bounds.scope(5, f64::NAN, 1.0, Filter::default()).is_err());
+        // Live headroom past last_ns and single-packet bounds clamp cleanly to a 1ns half-open scope.
+        let headroom = bounds.scope(5, 1.0, 2.5, Filter::default()).unwrap();
+        assert_eq!(
+            (headroom.start_ns, headroom.end_ns),
+            (1_700_000_001_000_000_000, 1_700_000_001_000_000_001)
+        );
+        let single = TimeBounds::new(100, 100).unwrap();
+        let single_scope = single.scope(1, 0.000_000_001, 5.0, Filter::default()).unwrap();
+        assert_eq!((single_scope.start_ns, single_scope.end_ns), (100, 101));
     }
     #[test]
     fn exact_filter_rejects_unsupported_conditions_instead_of_broadening() {

@@ -34,6 +34,7 @@ struct Native {
     parent_frame: NSRect,
     attached: bool,
     on_left: bool,
+    last_lang: crate::i18n::Language,
 }
 struct Transition {
     start_time: Instant,
@@ -128,6 +129,15 @@ impl NativeDrawer {
             }
         }
         let native = self.native.as_mut().unwrap();
+        let current_lang = crate::theme::thread_language();
+        if native.last_lang != current_lang {
+            native.child.setTitle(&NSString::from_str(crate::i18n::t(
+                current_lang,
+                "Inspector",
+                "详情",
+            )));
+            native.last_lang = current_lang;
+        }
         // A hidden viewport can render once we order it behind the parent at
         // alpha=0. Do not expose it until the child callback has run and at
         // least one parent frame elapsed; this is not a GPU presentation fence.
@@ -366,7 +376,12 @@ impl NativeDrawer {
         if child.parentWindow().is_some() {
             return Err("Detail window already has a parent".into());
         }
-        child.setTitle(&NSString::from_str("详情"));
+        let lang = crate::theme::thread_language();
+        child.setTitle(&NSString::from_str(crate::i18n::t(
+            lang,
+            "Inspector",
+            "详情",
+        )));
         child.setHasShadow(true);
         child.setAlphaValue(0.0);
         child.setFrame_display(start, true);
@@ -386,6 +401,7 @@ impl NativeDrawer {
             parent_frame,
             attached,
             on_left,
+            last_lang: lang,
         };
         trace(
             &native,

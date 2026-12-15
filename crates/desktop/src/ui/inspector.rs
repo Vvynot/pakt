@@ -469,9 +469,20 @@ impl Analyzer {
             }
         } else {
             self.inspector_mode_bar(ui);
+            let lang = crate::i18n::current(ui.ctx());
             let (title, summary) = match self.inspector_tab {
-                InspectorTab::Journey => ("应用事件", "本机进程记录 · 系统时钟"),
-                InspectorTab::Retis => ("内核报告", "Retis 观测记录"),
+                InspectorTab::Journey => (
+                    crate::i18n::t(lang, "App Events", "应用事件"),
+                    crate::i18n::t(
+                        lang,
+                        "Local process events · System clock",
+                        "本机进程记录 · 系统时钟",
+                    ),
+                ),
+                InspectorTab::Retis => (
+                    crate::i18n::t(lang, "Kernel Report", "内核报告"),
+                    crate::i18n::t(lang, "Retis observations", "Retis 观测记录"),
+                ),
                 InspectorTab::Packet => unreachable!(),
             };
             summary_header(ui, title, summary, None);
@@ -501,21 +512,32 @@ impl Analyzer {
             .as_ref()
             .filter(|packet| Some(packet.index) == self.selected)
         else {
+            let lang = crate::i18n::current(ui.ctx());
             ui.add_space(12.0);
             let message = match self.selected {
-                Some(index) => self.frame_loading_message(index),
-                None => "从工作台的报文列表选择一条记录。".to_owned(),
+                Some(index) => self.frame_loading_message_localized(lang, index),
+                None => crate::i18n::t(
+                    lang,
+                    "Select a packet from the list.",
+                    "从工作台的报文列表选择一条记录。",
+                )
+                .to_owned(),
             };
             if let Some((index, error)) = self.selected.zip(
                 self.viewport_provider
                     .as_ref()
                     .and_then(|provider| provider.error.as_deref()),
             ) {
+                let title = if lang.is_en() {
+                    format!("Unable to load frame #{} details", self.remote_packet_id(index))
+                } else {
+                    format!("无法读取帧 #{} 详情", self.remote_packet_id(index))
+                };
                 theme::show_ui_issue(
                     ui,
                     ("paged-inspector-error", index),
                     &theme::UiIssue {
-                        title: format!("无法读取帧 #{} 详情", self.remote_packet_id(index)),
+                        title,
                         guidance: None,
                         technical_detail: Some(error.to_owned()),
                     },
@@ -529,8 +551,16 @@ impl Analyzer {
             if self.selected.is_none() {
                 ui.vertical_centered(|ui| {
                     if ui
-                        .add(theme::compact_button("切换到报文列表"))
-                        .on_hover_text("切换到工作台报文列表选择要查看的帧")
+                        .add(theme::compact_button(crate::i18n::t(
+                            lang,
+                            "Switch to Packets",
+                            "切换到报文列表",
+                        )))
+                        .on_hover_text(crate::i18n::t(
+                            lang,
+                            "Switch to the packet list to select a frame",
+                            "切换到工作台报文列表选择要查看的帧",
+                        ))
                         .clicked()
                     {
                         push_inspector_action(ui.ctx(), InspectorUiAction::SwitchToPackets);
@@ -632,11 +662,16 @@ impl Analyzer {
         }
     }
 
-    fn frame_loading_message(&self, index: usize) -> String {
-        format!("正在读取帧 #{} 详情…", self.remote_packet_id(index))
+    fn frame_loading_message_localized(&self, lang: crate::i18n::Language, index: usize) -> String {
+        if lang.is_en() {
+            format!("Loading frame #{} details…", self.remote_packet_id(index))
+        } else {
+            format!("正在读取帧 #{} 详情…", self.remote_packet_id(index))
+        }
     }
 
     fn show_remote_hydration_note(&mut self, ui: &mut Ui, index: usize) {
+        let lang = crate::i18n::current(ui.ctx());
         let hydration = &self.remote_hydration;
         let inflight = hydration.inflight == Some(index);
         let error = hydration
@@ -659,23 +694,47 @@ impl Analyzer {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if let Some(err) = error {
-                        let retry = ui.link("重试").clicked();
+                        let retry = ui.link(crate::i18n::t(lang, "Retry", "重试")).clicked();
                         let normalized = err.trim_start().to_ascii_lowercase();
                         let rpc = normalized.strip_prefix("远端：").unwrap_or(&normalized);
                         let message = if rpc.starts_with("busy:") {
-                            "远端正忙，请稍后点击重试"
+                            crate::i18n::t(
+                                lang,
+                                "Remote is busy; please retry shortly",
+                                "远端正忙，请稍后点击重试",
+                            )
                         } else if normalized.contains("timed out") || normalized.contains("timeout")
                         {
-                            "加载完整帧超时，请重试"
+                            crate::i18n::t(
+                                lang,
+                                "Timed out loading full frame; please retry",
+                                "加载完整帧超时，请重试",
+                            )
                         } else if rpc.starts_with("not_found:") || normalized.contains("not found")
                         {
-                            "远端找不到该帧，请重试"
+                            crate::i18n::t(
+                                lang,
+                                "Frame not found on remote; please retry",
+                                "远端找不到该帧，请重试",
+                            )
                         } else if normalized.contains("closed") {
-                            "远端连接已关闭，请重试"
+                            crate::i18n::t(
+                                lang,
+                                "Remote connection closed; please retry",
+                                "远端连接已关闭，请重试",
+                            )
                         } else if normalized.contains("refused") {
-                            "远端拒绝连接，请重试"
+                            crate::i18n::t(
+                                lang,
+                                "Remote refused connection; please retry",
+                                "远端拒绝连接，请重试",
+                            )
                         } else {
-                            "加载完整帧失败，请重试"
+                            crate::i18n::t(
+                                lang,
+                                "Failed to load full frame; please retry",
+                                "加载完整帧失败，请重试",
+                            )
                         };
                         ui.add(
                             egui::Label::new(
@@ -689,9 +748,13 @@ impl Analyzer {
                         retry
                     } else {
                         ui.label(
-                            egui::RichText::new(label("正在加载完整载荷…"))
-                                .small()
-                                .color(theme::MUTED),
+                            egui::RichText::new(label(crate::i18n::t(
+                                lang,
+                                "Loading full payload…",
+                                "正在加载完整载荷…",
+                            )))
+                            .small()
+                            .color(theme::MUTED),
                         );
                         false
                     }
@@ -773,10 +836,11 @@ impl Analyzer {
     fn unified_packet_header(&mut self, ui: &mut Ui) {
         let embedded = self.use_embedded_inspector();
         let total_width = ui.available_width();
+        let lang = crate::i18n::current(ui.ctx());
         let packet_info = self.detail_snapshot.as_ref().map(|packet| {
             let captured = packet.raw.as_ref().ok().map(Vec::len);
             let truncated = captured.is_some_and(|n| n < packet.original_len as usize);
-            let proto = theme::protocol_display_label(&packet.protocol).into_owned();
+            let proto = theme::protocol_display_label_localized(lang, &packet.protocol).into_owned();
             let color = protocol_color(&packet.protocol);
             let byte_text = match captured {
                 Some(n) if truncated => format!("{n} / {}", packet.original_len),
@@ -900,7 +964,7 @@ impl Analyzer {
                     } else {
                         let lang = crate::i18n::current(ui.ctx());
                         let subtitle = match selected {
-                            Some(index) => self.frame_loading_message(index),
+                            Some(index) => self.frame_loading_message_localized(lang, index),
                             None => crate::i18n::t(lang, "No packet selected", "尚未选择报文")
                                 .to_owned(),
                         };
@@ -986,7 +1050,7 @@ impl Analyzer {
                             {
                                 ui.horizontal(|ui| {
                                     ui.add_sized(
-                                        Vec2::new(28.0, theme::CAPTION_TEXT_SIZE + 2.0),
+                                        Vec2::new(28.0, theme::CAPTION_TEXT_SIZE + 5.0),
                                         egui::Label::new(
                                             egui::RichText::new(direction)
                                                 .size(theme::CAPTION_TEXT_SIZE - 0.5)
@@ -1038,46 +1102,87 @@ impl Analyzer {
     }
 
     fn inspector_evidence(&self, ui: &mut Ui) {
+        let lang = crate::i18n::current(ui.ctx());
         if self.inspector_tab == InspectorTab::Journey {
             if let Some(journey) = &self.journey {
                 theme::surfaces::grouped_card(ui, None, |ui| {
                     ui.label(
-                        egui::RichText::new("本机进程记录 · 系统时钟")
-                            .size(theme::CAPTION_TEXT_SIZE)
-                            .color(theme::MUTED),
+                        egui::RichText::new(crate::i18n::t(
+                            lang,
+                            "Local process events · System clock",
+                            "本机进程记录 · 系统时钟",
+                        ))
+                        .size(theme::CAPTION_TEXT_SIZE)
+                        .color(theme::MUTED),
                     );
                     if let Some(i) = self.selected_journey_event {
                         if let Some(event) = journey.events.get(i) {
-                            ui.label(format!("事件：{}", event.source));
-                            ui.label(format!("进程 PID：{}", event.pid));
-                            ui.label(format!("Unix 时间：{} ns", event.unix_ns));
+                            if lang.is_en() {
+                                ui.label(format!("Event: {}", event.source));
+                                ui.label(format!("Process PID: {}", event.pid));
+                                ui.label(format!("Unix time: {} ns", event.unix_ns));
+                            } else {
+                                ui.label(format!("事件：{}", event.source));
+                                ui.label(format!("进程 PID：{}", event.pid));
+                                ui.label(format!("Unix 时间：{} ns", event.unix_ns));
+                            }
                         }
                     } else {
-                        ui.label("点击应用事件时间轴上的节点查看详情。");
+                        ui.label(crate::i18n::t(
+                            lang,
+                            "Click a node on the app events timeline to inspect details.",
+                            "点击应用事件时间轴上的节点查看详情。",
+                        ));
                     }
                 });
             } else {
-                theme::surfaces::empty_state(ui, "尚无应用事件。可运行本机演示或打开事件文件。", None);
+                theme::surfaces::empty_state(
+                    ui,
+                    crate::i18n::t(
+                        lang,
+                        "No app events yet. Run the local demo or open an events file.",
+                        "尚无应用事件。可运行本机演示或打开事件文件。",
+                    ),
+                    None,
+                );
             }
             return;
         }
         if self.inspector_tab == InspectorTab::Retis {
             if let Some(report) = &self.retis {
+                let unknown = crate::i18n::t(lang, "Unknown", "未知");
                 theme::surfaces::grouped_card(ui, None, |ui| {
-                    ui.label(format!("来源标记：{}（由报告提供）", report.mode));
-                    ui.label(format!(
-                        "捕获丢失：{} · 内核丢失：{}",
-                        report
-                            .capture_reported_lost
-                            .map_or("未知".into(), |x| x.to_string()),
-                        report
-                            .kernel_reported_lost
-                            .map_or("未知".into(), |x| x.to_string())
-                    ));
+                    if lang.is_en() {
+                        ui.label(format!("Source: {} (from report)", report.mode));
+                        ui.label(format!(
+                            "Capture lost: {} · Kernel lost: {}",
+                            report
+                                .capture_reported_lost
+                                .map_or(unknown.into(), |x| x.to_string()),
+                            report
+                                .kernel_reported_lost
+                                .map_or(unknown.into(), |x| x.to_string())
+                        ));
+                    } else {
+                        ui.label(format!("来源标记：{}（由报告提供）", report.mode));
+                        ui.label(format!(
+                            "捕获丢失：{} · 内核丢失：{}",
+                            report
+                                .capture_reported_lost
+                                .map_or(unknown.into(), |x| x.to_string()),
+                            report
+                                .kernel_reported_lost
+                                .map_or(unknown.into(), |x| x.to_string())
+                        ));
+                    }
                     ui.label(
-                        egui::RichText::new("以下为报告内记录；未与报文或应用时钟关联。")
-                            .size(theme::CAPTION_TEXT_SIZE)
-                            .color(theme::MUTED),
+                        egui::RichText::new(crate::i18n::t(
+                            lang,
+                            "Entries below are from the report and are not correlated to packet or app clocks.",
+                            "以下为报告内记录；未与报文或应用时钟关联。",
+                        ))
+                        .size(theme::CAPTION_TEXT_SIZE)
+                        .color(theme::MUTED),
                     );
                 });
                 ui.add_space(6.0);
@@ -1085,38 +1190,73 @@ impl Analyzer {
                     .max_height(ui.available_height().max(0.0).floor())
                     .show(ui, |ui| {
                         for (i, case) in report.cases.iter().enumerate() {
-                            theme::section(ui, format!("案例 {} · {}", i + 1, case.link)).show(ui, |ui| {
-                                ui.label(format!("发送案例：{:?}", case.send_cases));
-                                ui.label(format!("基线：{}", case.baseline));
-                                ui.label(format!("诊断：{}", case.diagnosis));
+                            let case_title = if lang.is_en() {
+                                format!("Case {} · {}", i + 1, case.link)
+                            } else {
+                                format!("案例 {} · {}", i + 1, case.link)
+                            };
+                            theme::section(ui, case_title).show(ui, |ui| {
+                                if lang.is_en() {
+                                    ui.label(format!("Send cases: {:?}", case.send_cases));
+                                    ui.label(format!("Baseline: {}", case.baseline));
+                                    ui.label(format!("Diagnosis: {}", case.diagnosis));
+                                } else {
+                                    ui.label(format!("发送案例：{:?}", case.send_cases));
+                                    ui.label(format!("基线：{}", case.baseline));
+                                    ui.label(format!("诊断：{}", case.diagnosis));
+                                }
                                 for event in &case.events {
                                     ui.add_space(4.0);
                                     let (line_rect, line_painter) = strip(ui, 1.0);
                                     line_bottom(&line_painter, line_rect);
                                     ui.add_space(4.0);
-                                    ui.label(format!(
-                                        "行 {} · {} · {}",
-                                        event.source_line, event.probe, event.decode
-                                    ));
-                                    ui.label(format!(
-                                        "内核时间：{} ns",
-                                        event
-                                            .kernel_timestamp_ns
-                                            .map_or("未知".into(), |x| x.to_string())
-                                    ));
-                                    if let Some(reason) = &event.reason {
+                                    if lang.is_en() {
                                         ui.label(format!(
-                                            "原因：{} {}",
-                                            event.reason_subsystem.as_deref().unwrap_or(""),
-                                            reason
+                                            "Line {} · {} · {}",
+                                            event.source_line, event.probe, event.decode
                                         ));
+                                        ui.label(format!(
+                                            "Kernel time: {} ns",
+                                            event
+                                                .kernel_timestamp_ns
+                                                .map_or(unknown.into(), |x| x.to_string())
+                                        ));
+                                        if let Some(reason) = &event.reason {
+                                            ui.label(format!(
+                                                "Reason: {} {}",
+                                                event.reason_subsystem.as_deref().unwrap_or(""),
+                                                reason
+                                            ));
+                                        }
+                                    } else {
+                                        ui.label(format!(
+                                            "行 {} · {} · {}",
+                                            event.source_line, event.probe, event.decode
+                                        ));
+                                        ui.label(format!(
+                                            "内核时间：{} ns",
+                                            event
+                                                .kernel_timestamp_ns
+                                                .map_or(unknown.into(), |x| x.to_string())
+                                        ));
+                                        if let Some(reason) = &event.reason {
+                                            ui.label(format!(
+                                                "原因：{} {}",
+                                                event.reason_subsystem.as_deref().unwrap_or(""),
+                                                reason
+                                            ));
+                                        }
                                     }
                                 }
                             });
                         }
                     });
             } else {
-                theme::surfaces::empty_state(ui, "尚未打开报告。", None);
+                theme::surfaces::empty_state(
+                    ui,
+                    crate::i18n::t(lang, "No report opened.", "尚未打开报告。"),
+                    None,
+                );
             }
         }
     }
@@ -1179,11 +1319,24 @@ impl Analyzer {
                 Vec2::new(rect.width(), splitter_height),
             );
             let (held, focused) = if raw_open && progress == 1.0 && ui.is_enabled() {
+                let lang = crate::i18n::current(ui.ctx());
                 let grip = ui
                     .interact(cutter, split_id, Sense::click_and_drag())
-                    .on_hover_text("调整字段和原始字节面板高度。↑ / ↓ 调整，Home 或双击复位。");
+                    .on_hover_text(crate::i18n::t(
+                        lang,
+                        "Resize fields and raw bytes panes. Use ↑ / ↓ to adjust, Home or double-click to reset.",
+                        "调整字段和原始字节面板高度。↑ / ↓ 调整，Home 或双击复位。",
+                    ));
                 grip.widget_info(|| {
-                    WidgetInfo::labeled(WidgetType::Slider, true, "字段与原始字节分隔线")
+                    WidgetInfo::labeled(
+                        WidgetType::Slider,
+                        true,
+                        crate::i18n::t(
+                            lang,
+                            "Fields and raw bytes splitter",
+                            "字段与原始字节分隔线",
+                        ),
+                    )
                 });
                 if grip.clicked() || grip.drag_started() {
                     grip.request_focus();
@@ -1415,7 +1568,7 @@ fn raw_bytes_collapsed_bar(
             .size()
             .x
             .ceil();
-        let badge_left = (badge_right - badge_width).max(left + 120.0);
+        let badge_left = (badge_right - badge_width).max(left + 150.0);
         if badge_right > badge_left + 10.0 {
             figure(
                 &p,
@@ -1522,19 +1675,35 @@ fn inspect_packet(
         Rect::from_min_max(tree_rect.min, Pos2::new(tree_rect.right(), footer.top()))
     });
     let body = &mut clipped_child(tree, "protocol-field-body", body_rect);
+    let lang = crate::i18n::current(body.ctx());
     let issue = if let Err(error) = raw {
-        Some(("无法读取原始字节", None, Some(error.clone())))
+        Some((
+            crate::i18n::t(lang, "Unable to read raw bytes", "无法读取原始字节"),
+            None,
+            Some(error.clone()),
+        ))
     } else if linktype.is_none() {
         Some((
-            "此帧缺少链路类型，无法解析字段",
-            Some("可展开原始字节面板查看和复制 Hex。"),
+            crate::i18n::t(
+                lang,
+                "Frame is missing link type; cannot decode fields",
+                "此帧缺少链路类型，无法解析字段",
+            ),
+            Some(crate::i18n::t(
+                lang,
+                "Expand Raw Bytes to view and copy Hex.",
+                "可展开原始字节面板查看和复制 Hex。",
+            )),
             fields.as_ref().err().cloned(),
         ))
     } else {
-        fields
-            .as_ref()
-            .err()
-            .map(|error| ("无法解析报文字段", None, Some(error.clone())))
+        fields.as_ref().err().map(|error| {
+            (
+                crate::i18n::t(lang, "Unable to decode packet fields", "无法解析报文字段"),
+                None,
+                Some(error.clone()),
+            )
+        })
     };
     if let Some((title, guidance, technical_detail)) = &issue {
         theme::show_ui_issue(
@@ -1597,10 +1766,16 @@ fn inspect_packet(
             Stroke::new(1.0_f32, theme::SUBTLE_BORDER),
         );
         if let Some((offset, len)) = *selected_span {
+            let lang = crate::i18n::current(tree.ctx());
+            let footer_text = if lang.is_en() {
+                format!("Offset 0x{offset:04X} · Length {len} B")
+            } else {
+                format!("偏移 0x{offset:04X} · 长度 {len} B")
+            };
             label(
                 &painter,
                 footer.shrink2(Vec2::new(EDGE, 0.0)),
-                &format!("偏移 0x{offset:04X} · 长度 {len} B"),
+                &footer_text,
                 theme::CAPTION_TEXT_SIZE - 1.0,
                 theme::INK,
             );
@@ -1661,15 +1836,35 @@ fn figure(p: &egui::Painter, rect: Rect, value: &str, size: f32, color: Color32,
 
 fn endpoint_copy_menu(response: &Response, proto: &str, src: &str, dst: &str) {
     response.context_menu(|ui| {
+        let lang = crate::i18n::current(ui.ctx());
         theme::controls::menu_layout(ui, 4);
-        if ui.add(theme::controls::menu_item("复制五元组")).clicked() {
-            copy_with_feedback(ui.ctx(), format!("{proto} {src} → {dst}"), "已复制五元组");
+        if ui
+            .add(theme::controls::menu_item(crate::i18n::t(
+                lang,
+                "Copy 5-Tuple",
+                "复制五元组",
+            )))
+            .clicked()
+        {
+            copy_with_feedback(
+                ui.ctx(),
+                format!("{proto} {src} → {dst}"),
+                crate::i18n::t(lang, "Copied 5-tuple", "已复制五元组"),
+            );
             ui.close_menu();
         }
         ui.separator();
         for (label, value, toast) in [
-            ("复制源地址", src, "已复制源地址"),
-            ("复制目的地址", dst, "已复制目的地址"),
+            (
+                crate::i18n::t(lang, "Copy Source", "复制源地址"),
+                src,
+                crate::i18n::t(lang, "Copied source address", "已复制源地址"),
+            ),
+            (
+                crate::i18n::t(lang, "Copy Destination", "复制目的地址"),
+                dst,
+                crate::i18n::t(lang, "Copied destination address", "已复制目的地址"),
+            ),
         ] {
             if ui.add(theme::controls::menu_item(label)).clicked() {
                 copy_with_feedback(ui.ctx(), value.to_owned(), toast);
@@ -1714,8 +1909,20 @@ fn l7_summary_pill(ui: &mut Ui, l7: &L7Layer) {
             .on_hover_text(&l7.summary)
         });
     inner.inner.union(inner.response).context_menu(|ui| {
-        if ui.add(theme::controls::menu_item("复制应用层摘要")).clicked() {
-            copy_with_feedback(ui.ctx(), l7.summary.clone(), "已复制应用层摘要");
+        let lang = crate::i18n::current(ui.ctx());
+        if ui
+            .add(theme::controls::menu_item(crate::i18n::t(
+                lang,
+                "Copy App Summary",
+                "复制应用层摘要",
+            )))
+            .clicked()
+        {
+            copy_with_feedback(
+                ui.ctx(),
+                l7.summary.clone(),
+                crate::i18n::t(lang, "Copied app summary", "已复制应用层摘要"),
+            );
             ui.close_menu();
         }
     });
@@ -2017,11 +2224,16 @@ fn disclosure_pill(
 }
 
 pub(super) fn show_causal_link_strip(ui: &mut Ui, label: &str, peer_index: usize) -> Option<usize> {
+    let lang = crate::i18n::current(ui.ctx());
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(12, 3))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("关联报文").small().color(theme::MUTED));
+                ui.label(
+                    egui::RichText::new(crate::i18n::t(lang, "Related Packets", "关联报文"))
+                        .small()
+                        .color(theme::MUTED),
+                );
                 ui.add(egui::Link::new(egui::RichText::new(label).small()))
                     .clicked()
                     .then_some(peer_index)
@@ -2051,9 +2263,10 @@ fn packet_disclosure_bar(
     let flow_id = ui.make_persistent_id("same-flow-disclosure");
     let lang = crate::i18n::current(ui.ctx());
     let capture_info_title = crate::i18n::t(lang, "Capture Info", "捕获信息");
-    let linktype = packet
-        .linktype
-        .map_or_else(|| crate::i18n::t(lang, "Unknown", "未知").into(), linktype_label);
+    let linktype = packet.linktype.map_or_else(
+        || crate::i18n::t(lang, "Unknown", "未知").into(),
+        |lt| linktype_label_localized(lang, lt),
+    );
     let p = ui.painter();
     let pill_font = FontId::proportional(theme::CAPTION_TEXT_SIZE - 1.0);
     let measure_pill = |title: &str, note: &str| -> f32 {
@@ -2133,7 +2346,7 @@ fn packet_metadata_body(ui: &mut Ui, packet: &DetailSnapshot, filter_scope: Insp
     // moving the protocol and byte panes while stepping through a capture.
     let available_height = ui.available_height().max(0.0).floor();
     let target_height = (available_height * 0.16)
-        .clamp(84.0, 128.0)
+        .clamp(92.0, 136.0)
         .min(available_height);
     let visible_rows =
         ((target_height - CAPTURE_METADATA_TOP_PAD) / CAPTURE_METADATA_ROW_HEIGHT).floor();
@@ -2164,54 +2377,82 @@ fn packet_metadata_body(ui: &mut Ui, packet: &DetailSnapshot, filter_scope: Insp
         .max_height(max_height)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let lang = crate::i18n::current(ui.ctx());
+            let unknown = crate::i18n::t(lang, "Unknown", "未知");
             ui.add_space(CAPTURE_METADATA_TOP_PAD);
             let capture_clock = match &packet.timestamp_ns {
                 Ok(time) => crate::capture_clock::format_local(*time, 9, true)
-                    .unwrap_or_else(|| "未知".into()),
-                Err(error) => format!("读取失败：{error}"),
+                    .unwrap_or_else(|| unknown.into()),
+                Err(error) => {
+                    if lang.is_en() {
+                        format!("Read error: {error}")
+                    } else {
+                        format!("读取失败：{error}")
+                    }
+                }
             };
-            metadata_row(ui, "捕获时间", &capture_clock);
             metadata_row(
                 ui,
-                "段内时间",
+                crate::i18n::t(lang, "Capture Time", "捕获时间"),
+                &capture_clock,
+            );
+            metadata_row(
+                ui,
+                crate::i18n::t(lang, "Offset", "段内时间"),
                 &if packet.relative_time.is_finite() {
-                    format!("{:.6} 秒", packet.relative_time)
+                    if lang.is_en() {
+                        format!("{:.6} s", packet.relative_time)
+                    } else {
+                        format!("{:.6} 秒", packet.relative_time)
+                    }
                 } else {
-                    "未知".into()
+                    unknown.into()
                 },
             );
             metadata_row(
                 ui,
-                "采集段",
+                crate::i18n::t(lang, "Section", "采集段"),
                 &if packet.section == 0 {
-                    "默认段".into()
+                    crate::i18n::t(lang, "Default", "默认段").into()
                 } else {
                     packet.section.to_string()
                 },
             );
             let direction = match packet.direction {
-                Some(protocol_analyzer_core::PacketDirection::Inbound) => "入站",
-                Some(protocol_analyzer_core::PacketDirection::Outbound) => "出站",
-                None => "未知",
+                Some(protocol_analyzer_core::PacketDirection::Inbound) => {
+                    crate::i18n::t(lang, "Inbound", "入站")
+                }
+                Some(protocol_analyzer_core::PacketDirection::Outbound) => {
+                    crate::i18n::t(lang, "Outbound", "出站")
+                }
+                None => unknown,
             };
-            metadata_row(ui, "接口方向", direction);
+            metadata_row(
+                ui,
+                crate::i18n::t(lang, "Interface / Dir", "接口方向"),
+                direction,
+            );
             let attr = packet.attribution.as_ref();
             for (label, identity, effective) in [
-                ("进程", attr.and_then(|a| a.process.as_ref()), false),
                 (
-                    "有效进程",
+                    crate::i18n::t(lang, "Process", "进程"),
+                    attr.and_then(|a| a.process.as_ref()),
+                    false,
+                ),
+                (
+                    crate::i18n::t(lang, "Effective Process", "有效进程"),
                     attr.and_then(|a| a.effective_process.as_ref()),
                     true,
                 ),
             ] {
                 let Some(identity) = identity else {
-                    metadata_row(ui, label, "未知");
+                    metadata_row(ui, label, unknown);
                     continue;
                 };
                 let value = format!(
                     "{} · PID {}",
-                    identity.name.as_deref().unwrap_or("未知"),
-                    identity.pid.map_or("未知".into(), |pid| pid.to_string())
+                    identity.name.as_deref().unwrap_or(unknown),
+                    identity.pid.map_or(unknown.into(), |pid| pid.to_string())
                 );
                 let row = metadata_row(ui, label, &value);
                 if identity
@@ -2238,7 +2479,15 @@ fn packet_metadata_body(ui: &mut Ui, packet: &DetailSnapshot, filter_scope: Insp
                 .raw
                 .as_ref()
                 .is_ok_and(|bytes| bytes.len() < packet.original_len as usize);
-            metadata_row(ui, "捕获范围", if truncated { "截断" } else { "完整" });
+            metadata_row(
+                ui,
+                crate::i18n::t(lang, "Capture Scope", "捕获范围"),
+                if truncated {
+                    crate::i18n::t(lang, "Truncated", "截断")
+                } else {
+                    crate::i18n::t(lang, "Complete", "完整")
+                },
+            );
             ui.add_space(5.0);
         });
     // ScrollArea expands its paint clip by `clip_rect_margin`. Keep the
@@ -2252,8 +2501,8 @@ fn packet_metadata_body(ui: &mut Ui, packet: &DetailSnapshot, filter_scope: Insp
 fn metadata_row(ui: &mut Ui, key: &str, value: &str) -> Response {
     let (rect, p) = strip(ui, CAPTURE_METADATA_ROW_HEIGHT);
     let left = rect.left() + EDGE + 15.0;
-    let key_rect = lane(rect, left, left + 64.0);
-    let value_rect = lane(rect, left + 72.0, rect.right() - EDGE);
+    let key_rect = lane(rect, left, left + 88.0);
+    let value_rect = lane(rect, left + 96.0, rect.right() - EDGE);
     label(&p, key_rect, key, theme::CAPTION_TEXT_SIZE, theme::MUTED);
     label(&p, value_rect, value, theme::CAPTION_TEXT_SIZE, theme::INK);
     let response = ui.interact(rect, ui.next_auto_id(), Sense::click());
@@ -2266,7 +2515,7 @@ fn metadata_row(ui: &mut Ui, key: &str, value: &str) -> Response {
 }
 
 const CAPTURE_METADATA_TOP_PAD: f32 = 4.0;
-const CAPTURE_METADATA_ROW_HEIGHT: f32 = 19.0;
+const CAPTURE_METADATA_ROW_HEIGHT: f32 = 21.0;
 
 /// Columns stay fixed for the whole tree so opening a layer never moves a value.
 #[derive(Clone, Copy)]
@@ -2435,17 +2684,19 @@ impl FieldColumns {
             theme::INK
         };
         if selected || related || response.hovered() || response.has_focus() {
-            p.rect_filled(
-                row,
-                5.0,
-                if selected {
-                    theme::SELECTION
-                } else if related {
-                    theme::BYTE_SELECTION
-                } else {
-                    theme::ROLL_OVER
-                },
-            );
+            let fill = if selected {
+                theme::SELECTION
+            } else if related {
+                theme::BYTE_SELECTION
+            } else {
+                theme::ROLL_OVER
+            };
+            let stroke = if selected {
+                Stroke::new(1.0_f32, theme::with_alpha(theme::ACCENT, 130))
+            } else {
+                Stroke::NONE
+            };
+            p.rect(row, 5.0, fill, stroke, egui::StrokeKind::Inside);
         }
         if let Some(bits_open) = bits_state {
             chevron(
@@ -2551,7 +2802,12 @@ impl FieldColumns {
         } else {
             theme::CANVAS.lerp_to_gamma(theme::PAPER, 0.45)
         };
-        p.rect_filled(
+        let stroke = if selected {
+            Stroke::new(1.0_f32, theme::with_alpha(theme::ACCENT, 130))
+        } else {
+            Stroke::NONE
+        };
+        p.rect(
             row,
             if selected || response.hovered() || response.has_focus() {
                 5.0
@@ -2559,6 +2815,8 @@ impl FieldColumns {
                 0.0
             },
             bg,
+            stroke,
+            egui::StrokeKind::Inside,
         );
         if response.has_focus() {
             theme::focus(&p, row);
@@ -2678,20 +2936,27 @@ fn display_bit_name<'a>(name: &'a str, layer: &str) -> &'a str {
     translated_field_name(name, layer)
 }
 
-fn linktype_label(linktype: u32) -> String {
+fn linktype_label_localized(lang: crate::i18n::Language, linktype: u32) -> String {
     let label = match linktype {
         0 | 108 => "Loopback",
         1 => "Ethernet",
-        101 => "原始 IP",
+        101 => return crate::i18n::t(lang, "Raw IP", "原始 IP").to_owned(),
         113 => "Linux SLL",
         258 => "PKTAP",
         276 => "Linux SLL2",
-        n => return theme::protocol_display_label(&format!("LINKTYPE {n}")).into_owned(),
+        n => {
+            return theme::protocol_display_label_localized(lang, &format!("LINKTYPE {n}"))
+                .into_owned()
+        }
     };
-    theme::protocol_display_label(label).into_owned()
+    theme::protocol_display_label_localized(lang, label).into_owned()
 }
 
-fn layer_name(kind: ProtocolKind, linktype: Option<u32>) -> String {
+fn layer_name_localized(
+    lang: crate::i18n::Language,
+    kind: ProtocolKind,
+    linktype: Option<u32>,
+) -> String {
     use ProtocolKind::*;
     let label = match kind {
         Ethernet => "Ethernet",
@@ -2707,9 +2972,14 @@ fn layer_name(kind: ProtocolKind, linktype: Option<u32>) -> String {
         Pktap => "PKTAP",
         Malformed => "Malformed/partial",
         Other => "Other",
-        LinkType => return linktype.map_or_else(|| "其他链路类型".into(), linktype_label),
+        LinkType => {
+            return linktype.map_or_else(
+                || crate::i18n::t(lang, "Other Link Type", "其他链路类型").into(),
+                |lt| linktype_label_localized(lang, lt),
+            )
+        }
     };
-    theme::protocol_display_label(label).into_owned()
+    theme::protocol_display_label_localized(lang, label).into_owned()
 }
 
 fn display_field_name<'a>(field: &'a source::Field, layer: &str) -> std::borrow::Cow<'a, str> {
@@ -2972,10 +3242,11 @@ fn field_tree(
         if fields.is_empty() && group >= layers.len() {
             continue;
         }
+        let lang = crate::i18n::current(ui.ctx());
         let (id, name, title, note) = if let Some(layer) = layers.get(group) {
-            let name = layer_name(layer.protocol, linktype);
+            let name = layer_name_localized(lang, layer.protocol, linktype);
             let title = if quoted_layer(layers, group) {
-                format!("引用 · {name}")
+                format!("{} · {name}", crate::i18n::t(lang, "Quoted", "引用"))
             } else {
                 name.clone()
             };
@@ -3416,7 +3687,7 @@ impl ByteColumns {
             Stroke::new(1.0_f32, theme::SUBTLE_BORDER),
         );
 
-        let border = Stroke::new(0.75_f32, theme::with_alpha(theme::ACCENT, 85));
+        let border = Stroke::new(1.0_f32, theme::with_alpha(theme::ACCENT, 130));
         let mut hex_job = egui::text::LayoutJob::default();
         hex_job.wrap.max_width = f32::INFINITY;
         let mut ascii_job = egui::text::LayoutJob::default();
@@ -3440,7 +3711,7 @@ impl ByteColumns {
                             Pos2::new(cell_x, rect.top() + 1.0),
                             Vec2::new(w, rect.height() - 2.0),
                         ),
-                        3.0,
+                        4.0,
                         theme::BYTE_SELECTION,
                         border,
                         egui::StrokeKind::Inside,
@@ -3584,25 +3855,36 @@ fn hex_text(bytes: &[u8]) -> String {
 }
 
 fn copy_bytes_menu(ui: &mut Ui, bytes: Option<&[u8]>, full_raw: Option<&[u8]>) {
+    let lang = crate::i18n::current(ui.ctx());
     theme::controls::menu_layout(ui, 5);
     if ui
-        .add_enabled(bytes.is_some(), theme::controls::menu_item("复制 Hex"))
+        .add_enabled(
+            bytes.is_some(),
+            theme::controls::menu_item(crate::i18n::t(lang, "Copy Hex", "复制 Hex")),
+        )
         .clicked()
     {
         if let Some(bytes) = bytes {
-            copy_with_feedback(ui.ctx(), hex_text(bytes), "已复制 Hex");
+            copy_with_feedback(
+                ui.ctx(),
+                hex_text(bytes),
+                crate::i18n::t(lang, "Copied Hex", "已复制 Hex"),
+            );
             ui.close_menu();
         }
     }
     if ui
-        .add_enabled(bytes.is_some(), theme::controls::menu_item("复制 ASCII 视图"))
+        .add_enabled(
+            bytes.is_some(),
+            theme::controls::menu_item(crate::i18n::t(lang, "Copy ASCII", "复制 ASCII 视图")),
+        )
         .clicked()
     {
         if let Some(bytes) = bytes {
             copy_with_feedback(
                 ui.ctx(),
                 bytes.iter().map(|&byte| printable_ascii(byte)).collect(),
-                "已复制 ASCII",
+                crate::i18n::t(lang, "Copied ASCII", "已复制 ASCII"),
             );
             ui.close_menu();
         }
@@ -3610,10 +3892,21 @@ fn copy_bytes_menu(ui: &mut Ui, bytes: Option<&[u8]>, full_raw: Option<&[u8]>) {
     if let Some(raw) = full_raw {
         ui.separator();
         if ui
-            .add_enabled(!raw.is_empty(), theme::controls::menu_item("复制整帧 Hex"))
+            .add_enabled(
+                !raw.is_empty(),
+                theme::controls::menu_item(crate::i18n::t(
+                    lang,
+                    "Copy Full Frame Hex",
+                    "复制整帧 Hex",
+                )),
+            )
             .clicked()
         {
-            copy_with_feedback(ui.ctx(), hex_text(raw), "已复制整帧 Hex");
+            copy_with_feedback(
+                ui.ctx(),
+                hex_text(raw),
+                crate::i18n::t(lang, "Copied full frame Hex", "已复制整帧 Hex"),
+            );
             ui.close_menu();
         }
     }
@@ -3697,19 +3990,30 @@ fn field_copy_menu(
     decoded_value: bool,
     filter_scope: InspectorFilterScope,
 ) {
+    let lang = crate::i18n::current(ui.ctx());
     if ui
-        .add_enabled(decoded_value, theme::controls::menu_item("复制字段值"))
+        .add_enabled(
+            decoded_value,
+            theme::controls::menu_item(crate::i18n::t(lang, "Copy Value", "复制字段值")),
+        )
         .clicked()
     {
         copy_with_feedback(
             ui.ctx(),
             display_field_value(field).into_owned(),
-            "已复制字段值",
+            crate::i18n::t(lang, "Copied field value", "已复制字段值"),
         );
         ui.close_menu();
     }
     if ui
-        .add_enabled(decoded_value, theme::controls::menu_item("复制字段名和值"))
+        .add_enabled(
+            decoded_value,
+            theme::controls::menu_item(crate::i18n::t(
+                lang,
+                "Copy Name & Value",
+                "复制字段名和值",
+            )),
+        )
         .clicked()
     {
         copy_with_feedback(
@@ -3719,7 +4023,7 @@ fn field_copy_menu(
                 display_field_name(field, layer),
                 display_field_value(field)
             ),
-            "已复制字段名和值",
+            crate::i18n::t(lang, "Copied field name and value", "已复制字段名和值"),
         );
         ui.close_menu();
     }
@@ -3738,7 +4042,16 @@ fn field_copy_menu(
 }
 
 impl InspectorFilterScope {
+    #[cfg(test)]
     fn filter_blocker(self, predicate: &source::packet_filter::FilterPredicate) -> Option<String> {
+        self.filter_blocker_localized(crate::i18n::Language::ZhCn, predicate)
+    }
+
+    fn filter_blocker_localized(
+        self,
+        lang: crate::i18n::Language,
+        predicate: &source::packet_filter::FilterPredicate,
+    ) -> Option<String> {
         use source::packet_filter::{DecodedField, FilterCondition, FilterPredicate, FilterRelation};
         match self {
             Self::Indexed => {
@@ -3751,11 +4064,31 @@ impl InspectorFilterScope {
                     .and_then(|filters| crate::local_viewport::filter(&filters, None))
                     .err()
             }
-            Self::RemotePaged => Some("这个远端版本不支持按字段筛选".into()),
-            Self::RemoteHeaders if matches!(predicate,
-                FilterPredicate::TextContains(text)
-                if DecodedField::read(text).is_some_and(|(kind, _, _)| kind != DecodedField::Wire)
-            ) => Some("仅载入了包头，无法按应用层字段筛选".into()),
+            Self::RemotePaged => Some(
+                crate::i18n::t(
+                    lang,
+                    "This remote version does not support field filtering",
+                    "这个远端版本不支持按字段筛选",
+                )
+                .into(),
+            ),
+            Self::RemoteHeaders
+                if matches!(
+                    predicate,
+                    FilterPredicate::TextContains(text)
+                        if DecodedField::read(text)
+                            .is_some_and(|(kind, _, _)| kind != DecodedField::Wire)
+                ) =>
+            {
+                Some(
+                    crate::i18n::t(
+                        lang,
+                        "Headers only; cannot filter by application-layer fields",
+                        "仅载入了包头，无法按应用层字段筛选",
+                    )
+                    .into(),
+                )
+            }
             _ => None,
         }
     }
@@ -3767,29 +4100,38 @@ fn filter_value_menu(
     filter_scope: InspectorFilterScope,
 ) {
     use crate::source::packet_filter::{DecodedField, FilterPredicate};
+    let lang = crate::i18n::current(ui.ctx());
     let decoded_field = match &predicate {
         FilterPredicate::TextContains(text) => DecodedField::read(text),
         _ => None,
     };
     let summary_search =
         matches!(&predicate, FilterPredicate::TextContains(_)) && decoded_field.is_none();
-    let disabled_reason = filter_scope.filter_blocker(&predicate);
+    let disabled_reason = filter_scope.filter_blocker_localized(lang, &predicate);
     let include = if summary_search {
-        "在摘要中搜索"
+        crate::i18n::t(lang, "Search in summary", "在摘要中搜索")
     } else {
-        "按此值筛选"
+        crate::i18n::t(lang, "Filter by this value", "按此值筛选")
     };
     let exclude = if summary_search {
-        "排除含此摘要文本的报文"
+        crate::i18n::t(
+            lang,
+            "Exclude packets matching summary",
+            "排除含此摘要文本的报文",
+        )
     } else {
-        "排除此值"
+        crate::i18n::t(lang, "Exclude this value", "排除此值")
     };
     let filter_button = |ui: &mut Ui, label| {
         let response = ui.add_enabled(disabled_reason.is_none(), theme::controls::menu_item(label));
         let response = if let Some(reason) = disabled_reason.as_deref() {
             response.on_disabled_hover_text(reason)
         } else if summary_search {
-            response.on_hover_text("搜索原始报文摘要、协议和端点")
+            response.on_hover_text(crate::i18n::t(
+                lang,
+                "Search packet summary, protocol, and endpoints",
+                "搜索原始报文摘要、协议和端点",
+            ))
         } else {
             response
         };
@@ -4075,7 +4417,11 @@ fn raw_bytes(
                 Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("收起原始字节面板");
+            .on_hover_text(crate::i18n::tr(
+                ui.ctx(),
+                "Collapse raw bytes pane",
+                "收起原始字节面板",
+            ));
         p.rect_filled(
             rect,
             0,
@@ -4152,14 +4498,18 @@ fn raw_bytes(
     });
     if let Some(span) = selected {
         let value = format_byte_span_badge(span);
-        figure(
-            &p,
-            lane(rect, left + 125.0, copy_rect.left() - 8.0),
-            &value,
-            12.0,
-            theme::ACCENT,
-            Align::Max,
-        );
+        let badge_right = copy_rect.left() - 8.0;
+        let badge_left = (left + 150.0).min(badge_right);
+        if badge_right > badge_left + 10.0 {
+            figure(
+                &p,
+                lane(rect, badge_left, badge_right),
+                &value,
+                12.0,
+                theme::ACCENT,
+                Align::Max,
+            );
+        }
     }
     let columns = ByteColumns::new(&p, rect.width(), raw.len());
     columns.heading(ui);
@@ -4212,9 +4562,16 @@ fn raw_bytes(
         }
         let response = ui.interact(viewport, input_id, Sense::click_and_drag());
         response.widget_info(|| {
-            let name = match selected {
-                Some((start, len)) => format!("原始字节，偏移 {start}，选中 {len} 字节"),
-                None => format!("原始字节，共 {} 字节", raw.len()),
+            let name = if lang.is_en() {
+                match selected {
+                    Some((start, len)) => format!("Raw bytes, offset {start}, {len} bytes selected"),
+                    None => format!("Raw bytes, {} bytes total", raw.len()),
+                }
+            } else {
+                match selected {
+                    Some((start, len)) => format!("原始字节，偏移 {start}，选中 {len} 字节"),
+                    None => format!("原始字节，共 {} 字节", raw.len()),
+                }
             };
             WidgetInfo::labeled(WidgetType::SelectableLabel, true, name)
         });
@@ -4244,7 +4601,11 @@ fn raw_bytes(
         if response.has_focus() {
             if consume_copy(ui) {
                 if let Some(selection) = selection {
-                    copy_with_feedback(ui.ctx(), hex_text(selection), "已复制 Hex");
+                    copy_with_feedback(
+                        ui.ctx(),
+                        hex_text(selection),
+                        crate::i18n::t(lang, "Copied Hex", "已复制 Hex"),
+                    );
                 }
             }
             ui.memory_mut(|memory| {
@@ -4967,7 +5328,7 @@ mod tests {
         );
         let mut scroll = egui::scroll_area::State::load(&ctx, scroll_id)
             .expect("capture metadata scroll state is persisted");
-        scroll.offset.y = 60.0;
+        scroll.offset.y = 80.0;
         scroll.store(&ctx, scroll_id);
         let (scrolled, _) = render(&mut app, Vec::new());
         assert!(
@@ -5493,6 +5854,7 @@ mod tests {
     fn inspector_shows_loading_message_when_frame_selected_without_snapshot() {
         let ctx = egui::Context::default();
         let mut app = Analyzer::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        crate::analyzer::presentation::change(&ctx, |s| s.language = crate::i18n::Language::ZhCn);
         app.drawer_open = true;
         app.selected = Some(2);
         app.detail_snapshot = None;
@@ -6461,6 +6823,7 @@ mod tests {
     fn remote_hydration_note_renders_once_and_only_while_loading_or_failed() {
         let ctx = egui::Context::default();
         let mut app = Analyzer::demo_for_test(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        crate::analyzer::presentation::change(&ctx, |s| s.language = crate::i18n::Language::ZhCn);
         app.workspace_remote = true;
         app.inspector_embedded = true;
         app.activate_frame(0);

@@ -44,7 +44,9 @@ pub(crate) const TOOLBAR: Color32 = Color32::from_rgb(242, 244, 247);
 mod geometry_tests;
 mod actions;
 mod tags;
-pub(crate) use actions::{header_action, prominent_action, segmented_tab, toggle_pill};
+pub(crate) use actions::{
+    header_action, prominent_action, segmented_tab, soft_danger_action, toggle_pill,
+};
 #[allow(unused_imports)]
 pub(crate) use tags::{filter_chip, filter_chip_styled, filter_chip_width};
 pub(crate) mod metrics;
@@ -476,18 +478,48 @@ pub(crate) fn grouped_u64(n: u64) -> String {
     out
 }
 
-pub(crate) fn protocol_display_label(protocol: &str) -> std::borrow::Cow<'_, str> {
+thread_local! {
+    static THREAD_LANG: std::cell::Cell<crate::i18n::Language> = const {
+        #[cfg(test)]
+        {
+            std::cell::Cell::new(crate::i18n::Language::ZhCn)
+        }
+        #[cfg(not(test))]
+        {
+            std::cell::Cell::new(crate::i18n::Language::En)
+        }
+    };
+}
+
+pub(crate) fn sync_thread_language(ctx: &egui::Context) -> crate::i18n::Language {
+    let lang = crate::i18n::current(ctx);
+    THREAD_LANG.with(|cell| cell.set(lang));
+    lang
+}
+
+pub(crate) fn thread_language() -> crate::i18n::Language {
+    THREAD_LANG.with(std::cell::Cell::get)
+}
+
+pub(crate) fn protocol_display_label_localized(
+    lang: crate::i18n::Language,
+    protocol: &str,
+) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     match protocol {
-        "Malformed/partial" => Cow::Borrowed("部分解析"),
-        "Other" => Cow::Borrowed("其他"),
-        "Ethernet" => Cow::Borrowed("以太网"),
-        "Loopback" => Cow::Borrowed("回环接口"),
+        "Malformed/partial" => Cow::Borrowed(crate::i18n::t(lang, "Partial", "部分解析")),
+        "Other" => Cow::Borrowed(crate::i18n::t(lang, "Other", "其他")),
+        "Ethernet" => Cow::Borrowed(crate::i18n::t(lang, "Ethernet", "以太网")),
+        "Loopback" => Cow::Borrowed(crate::i18n::t(lang, "Loopback", "回环接口")),
         _ => match protocol.strip_prefix("LINKTYPE ") {
-            Some(rest) => Cow::Owned(format!("链路 {rest}")),
+            Some(rest) => Cow::Owned(format!("{} {rest}", crate::i18n::t(lang, "Link", "链路"))),
             None => Cow::Borrowed(protocol),
         },
     }
+}
+
+pub(crate) fn protocol_display_label(protocol: &str) -> std::borrow::Cow<'_, str> {
+    protocol_display_label_localized(crate::i18n::Language::ZhCn, protocol)
 }
 
 #[derive(Clone, Debug)]
@@ -521,7 +553,8 @@ pub fn show_ui_issue(
                     );
                 }
                 if let Some(detail) = &issue.technical_detail {
-                    section(ui, "技术详情")
+                    let lang = sync_thread_language(ui.ctx());
+                    section(ui, crate::i18n::t(lang, "Technical Details", "技术详情"))
                         .id_salt((&issue.title, detail))
                         .show(ui, |ui| {
                             egui::ScrollArea::vertical()
@@ -540,8 +573,23 @@ pub fn show_ui_issue(
                                             );
                                         });
                                 });
-                            if ui.add(compact_button("复制详情")).clicked() {
-                                copy_with_toast(ui.ctx(), detail.clone(), "已复制技术详情");
+                            if ui
+                                .add(compact_button(crate::i18n::t(
+                                    lang,
+                                    "Copy Details",
+                                    "复制详情",
+                                )))
+                                .clicked()
+                            {
+                                copy_with_toast(
+                                    ui.ctx(),
+                                    detail.clone(),
+                                    crate::i18n::t(
+                                        lang,
+                                        "Technical details copied",
+                                        "已复制技术详情",
+                                    ),
+                                );
                             }
                         });
                 }
@@ -556,6 +604,7 @@ pub fn show_ui_issue(
 pub(crate) use surfaces::setting_row;
 
 pub(crate) fn section_title(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    sync_thread_language(ui.ctx());
     ui.label(
         egui::RichText::new(label)
             .size(SECTION_TITLE_SIZE)
@@ -565,6 +614,7 @@ pub(crate) fn section_title(ui: &mut egui::Ui, label: &str) -> egui::Response {
 }
 
 pub(crate) fn caption(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    sync_thread_language(ui.ctx());
     ui.label(
         egui::RichText::new(label)
             .size(CAPTION_TEXT_SIZE)
@@ -573,6 +623,7 @@ pub(crate) fn caption(ui: &mut egui::Ui, label: &str) -> egui::Response {
 }
 
 pub(crate) fn control_width(ui: &egui::Ui, label: &str) -> f32 {
+    sync_thread_language(ui.ctx());
     metrics::Size::Regular.button_width(ui, label)
 }
 
@@ -763,7 +814,10 @@ pub(crate) fn line(
         egui::Align::Max => rect.right() - galley.size().x,
     };
     let p = egui::pos2(x, rect.center().y - galley.size().y * 0.5);
-    painter.with_clip_rect(rect).galley(p, galley, color);
+    let clip = rect
+        .expand2(egui::vec2(0.0, 2.0))
+        .intersect(painter.clip_rect());
+    painter.with_clip_rect(clip).galley(p, galley, color);
 }
 
 #[cfg(test)]
@@ -810,6 +864,14 @@ mod tests {
         assert_eq!(protocol_display_label("Loopback"), "回环接口");
         assert_eq!(protocol_display_label("LINKTYPE 101"), "链路 101");
         assert_eq!(protocol_display_label("TCP"), "TCP");
+
+        let en = crate::i18n::Language::En;
+        assert_eq!(protocol_display_label_localized(en, "Malformed/partial"), "Partial");
+        assert_eq!(protocol_display_label_localized(en, "Other"), "Other");
+        assert_eq!(protocol_display_label_localized(en, "Ethernet"), "Ethernet");
+        assert_eq!(protocol_display_label_localized(en, "Loopback"), "Loopback");
+        assert_eq!(protocol_display_label_localized(en, "LINKTYPE 101"), "Link 101");
+        assert_eq!(protocol_display_label_localized(en, "TCP"), "TCP");
     }
 
     #[test]

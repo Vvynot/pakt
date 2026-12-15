@@ -70,6 +70,7 @@ impl Field {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn label(self) -> &'static str {
         self.label_localized(crate::i18n::Language::ZhCn)
     }
@@ -233,10 +234,11 @@ fn show_full_header(ui: &mut Ui, model: &Model, actions: &mut Vec<Action>) {
         .is_some_and(|filter| !filter.is_empty());
     filter_header(ui, model, has_facets, has_conditions, actions);
     if has_conditions {
+        let lang = crate::i18n::current(ui.ctx());
         ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-            for chip in selected_chips(model, &|_| None) {
+            for chip in selected_chips_localized(lang, model, &|_| None) {
                 chip.draw(ui, actions);
             }
         });
@@ -271,7 +273,16 @@ fn host_chip<'host>(
     (label, format!("{name}: {ip}"))
 }
 
+#[cfg(test)]
 fn condition_chip<'host>(
+    condition: &FilterCondition,
+    resolve_host: &dyn Fn(&str) -> Option<&'host str>,
+) -> (String, String) {
+    condition_chip_localized(crate::i18n::Language::ZhCn, condition, resolve_host)
+}
+
+fn condition_chip_localized<'host>(
+    lang: crate::i18n::Language,
     condition: &FilterCondition,
     resolve_host: &dyn Fn(&str) -> Option<&'host str>,
 ) -> (String, String) {
@@ -281,10 +292,18 @@ fn condition_chip<'host>(
     if let Some(node) = TopologyExclusion::from_condition(condition) {
         let label = match node {
             TopologyExclusion::Process(name) => {
-                format!("排除应用: {}", name.unwrap_or("未归属流量"))
+                format!(
+                    "{}: {}",
+                    crate::i18n::t(lang, "Exclude App", "排除应用"),
+                    name.unwrap_or(crate::i18n::t(lang, "Unattributed", "未归属流量"))
+                )
             }
-            TopologyExclusion::Host(ip) => format!("排除主机: {ip}"),
-            TopologyExclusion::Pair(a,b) => format!("排除 {a} ↔ {b}"),
+            TopologyExclusion::Host(ip) => {
+                format!("{}: {ip}", crate::i18n::t(lang, "Exclude Host", "排除主机"))
+            }
+            TopologyExclusion::Pair(a, b) => {
+                format!("{} {a} ↔ {b}", crate::i18n::t(lang, "Exclude", "排除"))
+            }
         };
         return (label.clone(), label);
     }
@@ -298,9 +317,9 @@ fn condition_chip<'host>(
             },
         ) => {
             let name = match direction {
-                Either => "主机",
-                Source => "源主机",
-                Destination => "目的主机",
+                Either => crate::i18n::t(lang, "Host", "主机"),
+                Source => crate::i18n::t(lang, "Src Host", "源主机"),
+                Destination => crate::i18n::t(lang, "Dst Host", "目的主机"),
             };
             match address {
                 Address::Ip(ip) => return host_chip(name, &ip.to_string(), resolve_host),
@@ -310,23 +329,29 @@ fn condition_chip<'host>(
                 }
             }
         }
-        (FilterRelation::Is, P::ProcessName(name)) => format!("应用: {name}"),
+        (FilterRelation::Is, P::ProcessName(name)) => {
+            format!("{}: {name}", crate::i18n::t(lang, "App", "应用"))
+        }
         (FilterRelation::Is, P::Application(None) | P::Unknown(UnknownField::ProcessName)) => {
-            "应用: 未归属流量".into()
+            crate::i18n::t(lang, "App: Unattributed", "应用: 未归属流量").into()
         }
         (FilterRelation::Is, P::Application(Some(key))) => match (&key.name, key.pid) {
-            (Some(name), _) => format!("应用: {name}"),
-            (None, Some(pid)) => format!("应用: PID {pid}"),
+            (Some(name), _) => format!("{}: {name}", crate::i18n::t(lang, "App", "应用")),
+            (None, Some(pid)) => format!("{}: PID {pid}", crate::i18n::t(lang, "App", "应用")),
             (None, None) => summary.clone(),
         },
         (FilterRelation::Is, P::Protocol(value)) => {
-            format!("协议: {}", theme::protocol_display_label(value))
+            format!(
+                "{}: {}",
+                crate::i18n::t(lang, "Protocol", "协议"),
+                theme::protocol_display_label_localized(lang, value)
+            )
         }
         (FilterRelation::Is, P::Port { direction, range }) if range.start() == range.end() => {
             let name = match direction {
-                Either => "端口",
-                Source => "源端口",
-                Destination => "目的端口",
+                Either => crate::i18n::t(lang, "Port", "端口"),
+                Source => crate::i18n::t(lang, "Src Port", "源端口"),
+                Destination => crate::i18n::t(lang, "Dst Port", "目的端口"),
             };
             format!("{name}: {}", range.start())
         }
@@ -334,7 +359,9 @@ fn condition_chip<'host>(
             FilterRelation::Is,
             P::Address { .. } | P::Port { .. } | P::CapturedLength(_) | P::TextContains(_),
         )
-        | (FilterRelation::IsNot, _) => format!("条件: {summary}"),
+        | (FilterRelation::IsNot, _) => {
+            format!("{}: {summary}", crate::i18n::t(lang, "Rule", "条件"))
+        }
         _ => summary.clone(),
     };
     (label, summary)
@@ -404,6 +431,14 @@ fn selected_chips<'host>(
     model: &Model,
     resolve_host: &dyn Fn(&str) -> Option<&'host str>,
 ) -> Vec<Chip> {
+    selected_chips_localized(theme::thread_language(), model, resolve_host)
+}
+
+fn selected_chips_localized<'host>(
+    lang: crate::i18n::Language,
+    model: &Model,
+    resolve_host: &dyn Fn(&str) -> Option<&'host str>,
+) -> Vec<Chip> {
     let mut chips = Vec::new();
     for field in Field::ALL {
         for row in model
@@ -414,15 +449,31 @@ fn selected_chips<'host>(
             .filter(|row| row.selected)
         {
             let (text, detail) = match field {
-                Field::SourceAddress => host_chip("源主机", &row.label, resolve_host),
-                Field::DestinationAddress => host_chip("目的主机", &row.label, resolve_host),
+                Field::SourceAddress => host_chip(
+                    crate::i18n::t(lang, "Src Host", "源主机"),
+                    &row.label,
+                    resolve_host,
+                ),
+                Field::DestinationAddress => host_chip(
+                    crate::i18n::t(lang, "Dst Host", "目的主机"),
+                    &row.label,
+                    resolve_host,
+                ),
                 _ => {
                     let (name, value) = match field {
-                        Field::Protocol => {
-                            (field.label(), theme::protocol_display_label(&row.label))
-                        }
-                        Field::ProcessName => ("应用", row.label.as_str().into()),
-                        _ => (field.label(), row.label.as_str().into()),
+                        Field::Protocol => (
+                            field.label_localized(lang),
+                            theme::protocol_display_label_localized(lang, &row.label),
+                        ),
+                        Field::ProcessName => (
+                            crate::i18n::t(lang, "App", "应用"),
+                            row.label.as_str().into(),
+                        ),
+                        Field::Direction => (
+                            field.label_localized(lang),
+                            direction_display_label(lang, &row.label).into(),
+                        ),
+                        _ => (field.label_localized(lang), row.label.as_str().into()),
                     };
                     let text = format!("{name}: {value}");
                     (text.clone(), text)
@@ -440,7 +491,7 @@ fn selected_chips<'host>(
     for (group, rows) in model.advanced.groups().enumerate() {
         if rows.len() == 1 || rows.iter().all(|row| row.len() == 1) {
             for (index, condition) in rows.iter().flatten().enumerate() {
-                let (text, detail) = condition_chip(condition, resolve_host);
+                let (text, detail) = condition_chip_localized(lang, condition, resolve_host);
                 chips.push(Chip {
                     text,
                     detail,
@@ -457,7 +508,7 @@ fn selected_chips<'host>(
                 .flatten()
                 .all(|condition| condition.relation == FilterRelation::IsNot);
             chips.push(Chip {
-                text: format!("条件: {summary}"),
+                text: format!("{}: {summary}", crate::i18n::t(lang, "Rule", "条件")),
                 detail: summary,
                 excluded,
                 remove: Action::RemoveAdvanced(group, None),
@@ -466,6 +517,14 @@ fn selected_chips<'host>(
         }
     }
     chips
+}
+
+fn direction_display_label<'a>(lang: crate::i18n::Language, label: &'a str) -> &'a str {
+    match label {
+        "入站" => crate::i18n::t(lang, "Inbound", "入站"),
+        "出站" => crate::i18n::t(lang, "Outbound", "出站"),
+        other => other,
+    }
 }
 
 #[cfg(test)]
@@ -820,6 +879,7 @@ fn field_list(
         .get(&field)
         .map(|s| s.trim().to_lowercase())
         .unwrap_or_default();
+    let lang = crate::i18n::current(ui.ctx());
     let rows: Vec<_> = model
         .fields
         .get(&field)
@@ -831,7 +891,14 @@ fn field_list(
             }
             row.label.to_lowercase().contains(&query)
                 || (field == Field::Protocol
-                    && theme::protocol_display_label(&row.label)
+                    && (theme::protocol_display_label_localized(lang, &row.label)
+                        .to_lowercase()
+                        .contains(&query)
+                        || theme::protocol_display_label(&row.label)
+                            .to_lowercase()
+                            .contains(&query)))
+                || (field == Field::Direction
+                    && direction_display_label(lang, &row.label)
                         .to_lowercase()
                         .contains(&query))
         })
@@ -954,8 +1021,16 @@ fn option_row(
     count_width: f32,
     actions: &mut Vec<Action>,
 ) {
+    let lang = crate::i18n::current(ui.ctx());
     let width = ui.available_width().max(0.0);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::click());
+    let display_label = if field == Field::Protocol {
+        theme::protocol_display_label_localized(lang, &row.label)
+    } else if field == Field::Direction {
+        std::borrow::Cow::Borrowed(direction_display_label(lang, &row.label))
+    } else {
+        std::borrow::Cow::Borrowed(row.label.as_str())
+    };
     if ui.is_rect_visible(rect) {
         let fill = if row.selected {
             theme::SELECTION
@@ -983,14 +1058,9 @@ fn option_row(
             rect.min + egui::vec2(7.0, 1.0),
             egui::pos2(
                 (rect.right() - count_width - 5.0).max(rect.left() + 7.0),
-                rect.top() + 19.0,
+                rect.top() + 22.0,
             ),
         );
-        let display_label = if field == Field::Protocol {
-            theme::protocol_display_label(&row.label)
-        } else {
-            std::borrow::Cow::Borrowed(row.label.as_str())
-        };
         theme::line(
             ui.painter(),
             label_rect,
@@ -1001,7 +1071,7 @@ fn option_row(
         );
         let count_rect = egui::Rect::from_min_max(
             egui::pos2(rect.right() - count_width, rect.top() + 1.0),
-            rect.max - egui::vec2(7.0, 15.0),
+            rect.max - egui::vec2(7.0, 14.0),
         );
         let count_label = if row.stale_counts {
             "—".to_owned()
@@ -1044,12 +1114,6 @@ fn option_row(
     if response.clicked() {
         actions.push(Action::Toggle(field, row.value.clone()));
     }
-    let display_label = if field == Field::Protocol {
-        theme::protocol_display_label(&row.label)
-    } else {
-        std::borrow::Cow::Borrowed(row.label.as_str())
-    };
-    let lang = crate::i18n::current(ui.ctx());
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if row.stale_counts {
@@ -1180,6 +1244,32 @@ mod tests {
             assert!(label.starts_with("条件: "));
             assert!(!label.contains("高级条件"));
         }
+        let en = crate::i18n::Language::En;
+        assert_eq!(
+            condition_chip_localized(en, &positive(address(Either)), &resolve),
+            ("Host: opencode.ai".into(), "Host: 198.51.100.42".into())
+        );
+        assert_eq!(
+            condition_chip_localized(en, &positive(address(Source)), &|_| None).0,
+            "Src Host: 198.51.100.42"
+        );
+        assert_eq!(
+            condition_chip_localized(en, &positive(address(Destination)), &|_| None).0,
+            "Dst Host: 198.51.100.42"
+        );
+        assert_eq!(
+            condition_chip_localized(en, &positive(P::ProcessName("curl".into())), &|_| None).0,
+            "App: curl"
+        );
+        assert_eq!(
+            condition_chip_localized(
+                en,
+                &positive(P::Protocol("Malformed/partial".into())),
+                &|_| None
+            )
+            .0,
+            "Protocol: Partial"
+        );
     }
 
     #[test]

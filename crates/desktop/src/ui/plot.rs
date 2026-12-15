@@ -595,6 +595,7 @@ impl Analyzer {
             &mut self.plot_detail
         };
         let filter_hash = cache.filter_hash(filter);
+        theme::sync_thread_language(ui.ctx());
         let bytes=timeline_ui::byte_mode(ui.ctx());
         let cutoff=self.replay_active.then_some((self.playhead,self.replay_cursor));
         let tail_seconds = live_end
@@ -918,10 +919,36 @@ pub(super) fn format_bin_tooltip(
     clock_caption: Option<&str>,
     counts: impl IntoIterator<Item = (impl AsRef<str>, usize)>,
 ) -> String {
-    format_metric_tooltip(false,start,end,clock_caption,counts)
+    format_metric_tooltip_localized(
+        crate::i18n::Language::ZhCn,
+        false,
+        start,
+        end,
+        clock_caption,
+        counts,
+    )
 }
 
-pub(super) fn format_metric_tooltip(bytes:bool,
+pub(super) fn format_metric_tooltip(
+    bytes: bool,
+    start: f64,
+    end: f64,
+    clock_caption: Option<&str>,
+    counts: impl IntoIterator<Item = (impl AsRef<str>, usize)>,
+) -> String {
+    format_metric_tooltip_localized(
+        theme::thread_language(),
+        bytes,
+        start,
+        end,
+        clock_caption,
+        counts,
+    )
+}
+
+pub(super) fn format_metric_tooltip_localized(
+    lang: crate::i18n::Language,
+    bytes: bool,
     start: f64,
     end: f64,
     clock_caption: Option<&str>,
@@ -932,21 +959,52 @@ pub(super) fn format_metric_tooltip(bytes:bool,
         clock_caption.map_or_else(|| format!("{start:.6} s —\n{end:.6} s"), str::to_owned);
     let seconds = end - start;
     if seconds.is_finite() && seconds > 0.0 {
-        let _ = write!(text, "\n桶宽 {} · 左闭右开", format_bin_width(seconds));
+        if lang.is_en() {
+            let _ = write!(
+                text,
+                "\nBin width {} · [start, end)",
+                format_bin_width(seconds)
+            );
+        } else {
+            let _ = write!(text, "\n桶宽 {} · 左闭右开", format_bin_width(seconds));
+        }
     }
     let mut total = 0usize;
     let mut largest = 0usize;
     for (name, count) in counts {
         total = total.saturating_add(count);
         largest = largest.max(count);
-        let _ = write!(text, "\n{}: {count}{}", name.as_ref(),if bytes {" B"}else{""});
+        let _ = write!(
+            text,
+            "\n{}: {count}{}",
+            name.as_ref(),
+            if bytes { " B" } else { "" }
+        );
     }
-    let _ = write!(text, "\n合计: {total}{}",if bytes {" B"}else{""});
+    if lang.is_en() {
+        let _ = write!(text, "\nTotal: {total}{}", if bytes { " B" } else { "" });
+    } else {
+        let _ = write!(text, "\n合计: {total}{}", if bytes { " B" } else { "" });
+    }
     if seconds.is_finite() && seconds > 0.0 {
         let rate = total as f64 / seconds;
-        if bytes {let _=write!(text,"\n平均 {}/秒",timeline_ui::volume(rate));}else{let _ = write!(text, "\n平均 {:.3} 包/秒", rate);}
-        if largest as f64 / seconds > RATE_COMPRESSION_START * if bytes {1000.0}else{1.0} {
-            let _ = write!(text, "（高峰高度已压缩）");
+        if bytes {
+            if lang.is_en() {
+                let _ = write!(text, "\nAvg {}/s", timeline_ui::volume(rate));
+            } else {
+                let _ = write!(text, "\n平均 {}/秒", timeline_ui::volume(rate));
+            }
+        } else if lang.is_en() {
+            let _ = write!(text, "\nAvg {:.3} pkt/s", rate);
+        } else {
+            let _ = write!(text, "\n平均 {:.3} 包/秒", rate);
+        }
+        if largest as f64 / seconds > RATE_COMPRESSION_START * if bytes { 1000.0 } else { 1.0 } {
+            let _ = write!(
+                text,
+                "{}",
+                crate::i18n::t(lang, " (peaks compressed)", "（高峰高度已压缩）")
+            );
         }
     }
     text
@@ -971,6 +1029,7 @@ pub(super) fn format_bin_width(seconds: f64) -> String {
 
 const RATE_COMPRESSION_START: f64 = 10_000.0;
 pub(super) fn rate_axis_tooltip(ctx: &egui::Context) -> &'static str {
+    theme::sync_thread_language(ctx);
     crate::i18n::tr(
         ctx,
         "All protocols share one baseline; the Y-axis shows average packet rate per bucket. Rates above 10,000 pkt/s are smoothly compressed; hover to read exact values.",
@@ -2385,6 +2444,29 @@ mod stacking_tests {
         assert!(one_protocol.contains("高峰高度已压缩"));
         assert!(one_protocol.contains("TCP: 50000"));
         assert!(one_protocol.contains("平均 50000.000 包/秒"));
+
+        let en_packets = format_metric_tooltip_localized(
+            crate::i18n::Language::En,
+            false,
+            0.0,
+            1.0,
+            None,
+            [("TCP", 50_000)],
+        );
+        assert!(en_packets.contains("Bin width 1 s · [start, end)"));
+        assert!(en_packets.contains("Total: 50000"));
+        assert!(en_packets.contains("Avg 50000.000 pkt/s (peaks compressed)"));
+
+        let en_bytes = format_metric_tooltip_localized(
+            crate::i18n::Language::En,
+            true,
+            0.0,
+            1.0,
+            None,
+            [("TCP", 2_000)],
+        );
+        assert!(en_bytes.contains("Total: 2000 B"));
+        assert!(en_bytes.contains("Avg ") && en_bytes.contains("/s"));
     }
 
     #[test]

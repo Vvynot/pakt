@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Arc, Condvar, Mutex,
     },
     thread,
@@ -367,9 +367,11 @@ struct Job {
     requests: Vec<Request>,
     ctx: egui::Context,
     active: Option<crate::local_viewport::ActiveWindow>,
+    cancel: Arc<AtomicBool>,
 }
 struct Shared {
     pending: Option<Job>,
+    running_cancel: Option<Arc<AtomicBool>>,
     result: Option<Vec<ResultPage>>,
     closed: bool,
 }
@@ -508,6 +510,7 @@ impl RangeView {
         let shared = Arc::new((
             Mutex::new(Shared {
                 pending: None,
+                running_cancel: None,
                 result: None,
                 closed: false,
             }),
@@ -568,14 +571,26 @@ impl RangeView {
                         if state.closed {
                             break;
                         }
-                        state.pending.take().unwrap()
+                        let job = state.pending.take().unwrap();
+                        state.running_cancel = Some(Arc::clone(&job.cancel));
+                        job
                     };
+                    let Job {
+                        generation: job_generation,
+                        requests,
+                        ctx,
+                        active,
+                        cancel: job_cancel,
+                    } = job;
                     // One generation binds every operation to exactly the same
                     // connection and committed prefix. A superseded batch is
                     // discarded as a whole, including already completed pages.
-                    let obsolete = || worker_gen.load(Ordering::Acquire) != job.generation;
-                    let mut pages = Vec::with_capacity(job.requests.len());
-                    let pinned = match (&mut local, job.active) {
+                    let obsolete = || {
+                        job_cancel.load(Ordering::Acquire)
+                            || worker_gen.load(Ordering::Acquire) != job_generation
+                    };
+                    let mut pages = Vec::with_capacity(requests.len());
+                    let pinned = match (&mut local, active) {
                         (Some(Ok((history, sections, frames))), Some(window)) => {
                             let count = window.prefix.frames();
                             history
@@ -588,7 +603,7 @@ impl RangeView {
                         }
                         _ => Ok(()),
                     };
-                    for request in job.requests {
+                    for request in requests {
                         if obsolete() {
                             break;
                         }
@@ -596,8 +611,8 @@ impl RangeView {
                         let answer = if let Some(local) = &local {
                             match local {
                                 Ok((history, sections, frames)) => pinned.clone().and_then(|()| {
-                                    crate::local_viewport::execute(
-                                        history, sections, *frames, &request, obsolete,
+                                    crate::local_viewport::execute_with_cancel(
+                                        history, sections, *frames, &request, &job_cancel, obsolete,
                                     )
                                 }),
                                 Err(error) => Err(Failure::Failed(error.clone())),
@@ -611,7 +626,7 @@ impl RangeView {
                                 snapshot_capable,
                                 recording_generation.as_deref(),
                                 &request,
-                                job.generation,
+                                job_generation,
                                 &worker_gen,
                                 mock.as_ref(),
                                 &mut client,
@@ -635,16 +650,17 @@ impl RangeView {
                         }
                         pages.push(ResultPage {
                             source: worker_source.clone(),
-                            generation: job.generation,
+                            generation: job_generation,
                             request,
                             result: answer,
                         });
                     }
                     let mut state = worker_shared.0.lock().unwrap_or_else(|e| e.into_inner());
+                    state.running_cancel = None;
                     if !state.closed && !obsolete() {
                         state.result = Some(pages);
                         drop(state);
-                        job.ctx.request_repaint();
+                        ctx.request_repaint();
                     }
                 }
                 drop(local);
@@ -783,12 +799,19 @@ impl RangeView {
             .generation
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1);
+        if let Some(previous) = state.pending.take() {
+            previous.cancel.store(true, Ordering::Release);
+        }
+        if let Some(running) = state.running_cancel.as_ref() {
+            running.store(true, Ordering::Release);
+        }
         state.result = None;
         state.pending = Some(Job {
             generation,
             requests,
             ctx: ctx.clone(),
             active,
+            cancel: Arc::new(AtomicBool::new(false)),
         });
         signal.notify_one();
         Ok(generation)
@@ -800,8 +823,18 @@ impl RangeView {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         self.generation.fetch_add(1, Ordering::AcqRel);
-        state.pending = None;
+        if let Some(previous) = state.pending.take() {
+            previous.cancel.store(true, Ordering::Release);
+        }
+        if let Some(running) = state.running_cancel.as_ref() {
+            running.store(true, Ordering::Release);
+        }
         state.result = None;
+    }
+    pub(crate) fn reset_remote_bridge(&self) {
+        if let Some(index) = &self.index {
+            index.reset_bridge();
+        }
     }
     pub fn join_local_worker(&mut self) {
         self.close();
@@ -831,7 +864,12 @@ impl RangeView {
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         self.generation.fetch_add(1, Ordering::AcqRel);
         state.closed = true;
-        state.pending = None;
+        if let Some(previous) = state.pending.take() {
+            previous.cancel.store(true, Ordering::Release);
+        }
+        if let Some(running) = state.running_cancel.as_ref() {
+            running.store(true, Ordering::Release);
+        }
         state.result = None;
         signal.notify_one();
     }

@@ -292,6 +292,10 @@ impl IndexedArchive {
         self.recording.saved_capture()
     }
 
+    pub(crate) fn export_in_progress(&self) -> bool {
+        self.export.receiver.is_some()
+    }
+
     pub(super) fn request_frame(&mut self, number: usize, ctx: &egui::Context) {
         if !(1..=self.len()).contains(&number) {
             return;
@@ -301,9 +305,13 @@ impl IndexedArchive {
     }
 
     fn request_page(&mut self, offset: usize, ctx: &egui::Context) {
-        self.page = None;
         self.frame = None;
         self.error = None;
+        self.request_page_only(offset, ctx);
+    }
+
+    fn request_page_only(&mut self, offset: usize, ctx: &egui::Context) {
+        self.page = None;
         self.page_error = self
             .request(
                 ReadRequest::Page {
@@ -372,7 +380,7 @@ impl IndexedArchive {
         self.poll_read();
         self.poll_export();
         if self.page.is_none() && self.requested().is_none() && self.page_error.is_none() {
-            self.request_page(0, ctx);
+            self.request_page_only(0, ctx);
         }
         let mut action = ArchiveAction::Keep;
         let can_export = self.capture_scope() == Some(source::SavedCapture::DeliveredSession);
@@ -821,7 +829,7 @@ impl IndexedArchive {
         }
     }
 
-    fn poll_export(&mut self) {
+    pub(super) fn poll_export(&mut self) {
         let Some(receive) = &self.export.receiver else {
             return;
         };
@@ -1457,5 +1465,75 @@ mod tests {
             window_rect.height(),
             screen.height()
         );
+    }
+
+    #[test]
+    fn initial_workbench_page_load_preserves_loaded_frame_and_reports_export_in_progress() {
+        let raw = source::sample().raw(0).unwrap();
+        let mut session = source::Session::new_live_indexed(SourceMetadata {
+            backend: "synthetic frame preservation".into(),
+            interface: None,
+            clock: None,
+        })
+        .unwrap();
+        session
+            .append_live(vec![Observation {
+                timestamp_ticks: Some(1_700_000_000_000),
+                ticks_per_second: Some(1000),
+                timestamp_offset_seconds: Some(0),
+                section: 0,
+                interface_id: 0,
+                linktype: 1,
+                original_len: raw.len() as u32,
+                data: raw,
+            }])
+            .unwrap();
+        session.finish_live(
+            StopReason::UserStopped,
+            Knowledge::Unknown,
+            Knowledge::Known(0),
+            Knowledge::Unknown,
+        );
+        wait(|| session.indexed_checkpoint_status() == source::IndexedCheckpointStatus::Ready);
+        let files = TestDirectory::new();
+        let snapshot = files.0.join("preserve.paindex");
+        session.save_indexed_snapshot_new(&snapshot).unwrap();
+        drop(session);
+
+        let mut archive = IndexedArchive::new(source::IndexedRecording::open(&snapshot).unwrap());
+        let ctx = egui::Context::default();
+        archive.request_frame(1, &ctx);
+        wait(|| archive.poll_frame().is_some());
+        assert_eq!(archive.frame.as_ref().unwrap().number, 1);
+        assert!(!archive.export_in_progress());
+
+        let (send, receive) = mpsc::sync_channel(1);
+        archive.export.receiver = Some(receive);
+        assert!(archive.export_in_progress());
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(780.0, 560.0));
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| {
+                archive.show_workbench_with(ctx, true, || None);
+            },
+        );
+        assert_eq!(
+            archive.frame.as_ref().map(|f| f.number),
+            Some(1),
+            "auto-loading page 0 must not wipe an already-loaded frame preview"
+        );
+        wait(|| {
+            archive.poll_read();
+            archive.page.is_some()
+        });
+        assert_eq!(archive.frame.as_ref().map(|f| f.number), Some(1));
+
+        let _ = send.send(Ok("done".into()));
+        archive.poll_export();
+        assert!(!archive.export_in_progress());
     }
 }

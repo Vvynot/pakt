@@ -145,15 +145,43 @@ impl Analyzer {
     }
 
     pub(super) fn add_bookmark_at_current(&mut self, ctx: &egui::Context) {
+        if !self.can_add_bookmark() {
+            if self.clock_origin().is_none() {
+                theme::push_toast(
+                    ctx,
+                    theme::ToastKind::Warning,
+                    crate::i18n::tr(
+                        ctx,
+                        "Current source lacks valid timestamps; cannot add bookmark",
+                        "当前数据源缺少有效时间戳，无法添加标记",
+                    ),
+                );
+            }
+            return;
+        }
         #[cfg(target_os = "macos")]
-        if self
-            .capture
-            .companion
-            .as_ref()
-            .is_some_and(|v| v.phase() == platform::CapturePhase::Capturing)
+        if self.paged_live_follow()
+            && self
+                .viewport_provider
+                .as_ref()
+                .is_some_and(|p| p.is_active_recording())
+            && self
+                .capture
+                .companion
+                .as_ref()
+                .is_some_and(|v| v.phase() == platform::CapturePhase::Capturing)
         {
-            if let Err(e) = self.capture.companion.as_ref().unwrap().mark() {
-                self.status = e;
+            match self.capture.companion.as_ref().unwrap().mark() {
+                Ok(()) => {
+                    theme::push_toast(
+                        ctx,
+                        theme::ToastKind::Success,
+                        crate::i18n::tr(ctx, "Bookmark added", "已添加标记"),
+                    );
+                }
+                Err(e) => {
+                    self.status = e;
+                }
             }
             ctx.request_repaint();
             return;
@@ -166,7 +194,8 @@ impl Analyzer {
         } else if let Some((a, b)) = self.selection {
             (a + b) * 0.5
         } else {
-            ((self.view.0 + self.view.1) * 0.5).clamp(0.0, self.timeline_duration())
+            ((self.view.0 + self.view.1) * 0.5)
+                .clamp(self.timeline_support_start(), self.timeline_duration())
         };
         self.add_bookmark_at_time(ctx, target);
     }
@@ -177,6 +206,7 @@ impl Analyzer {
         };
         let at = (i128::from(ns) - origin) as f64 / 1e9;
         let half = (self.view.1 - self.view.0).max(navigation::MIN_SPAN) / 2.;
+        let min_bound = self.timeline_support_start();
         let end = self
             .viewport_provider
             .as_ref()
@@ -193,10 +223,19 @@ impl Analyzer {
                 self.selection = None;
             }
         }
+        if let Some(provider) = self.viewport_provider.as_mut().filter(|p| p.is_local()) {
+            provider.clear_step();
+        }
         self.follow_live = false;
         self.live_frame = None;
         self.overview_context = None;
-        self.view = navigation::clamp((at - half, at + half), end.max(navigation::MIN_SPAN));
+        self.replay_active = false;
+        self.replay_cursor = None;
+        self.focused_selection = None;
+        self.magnetic_live_ready = false;
+        self.magnetic_pan_overscroll = 0.0;
+        let max_bound = end.max(min_bound + navigation::MIN_SPAN);
+        self.view = navigation::pan_in((at - half, at + half), 0.0, (min_bound, max_bound));
         self.playing = false;
         if self.viewport_provider.is_none() {
             self.rebuild_filter();

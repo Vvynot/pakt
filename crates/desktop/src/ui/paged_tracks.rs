@@ -371,6 +371,7 @@ impl Analyzer {
             rows.iter()
                 .position(|row| row.key == TrackScope::Custom(id))
         });
+        let collapsing = !self.timeline_tracks_expanded && self.timeline_tracks_memo.animating;
         let key = self.lane_selection_key();
         let mut choice = ui
             .ctx()
@@ -380,6 +381,9 @@ impl Analyzer {
             .viewport_provider
             .as_mut()
             .expect("paged lane provider");
+        if collapsing {
+            provider.close_catalog();
+        }
         if (apps || processes) && provider.supports_tracks() {
             if !apps || !processes {
                 if choice.spec.by_pid != processes {
@@ -387,46 +391,46 @@ impl Analyzer {
                 }
                 choice.spec.by_pid = processes;
             }
-            let hold = ui.ctx().is_using_pointer() || self.track_drag_start.is_some();
-            match provider.track_catalog(ui.ctx(), self.show_idle_tracks, choice.spec) {
-                Ok(Some(data)) if !hold || choice.shown.is_none() => {
-                    if data.rows.is_empty() && choice.spec.page > 0 {
-                        choice.spec.page = 0;
-                        choice.clear();
-                        ui.ctx().request_repaint();
-                    } else {
-                        if let Some(delay) =
+            if !collapsing {
+                let hold = ui.ctx().is_using_pointer() || self.track_drag_start.is_some();
+                match provider.track_catalog(ui.ctx(), self.show_idle_tracks, choice.spec) {
+                    Ok(Some(data)) if !hold || choice.shown.is_none() => {
+                        if data.rows.is_empty() && choice.spec.page > 0 {
+                            choice.spec.page = 0;
+                            choice.clear();
+                            ui.ctx().request_repaint();
+                        } else if let Some(delay) =
                             choice.accept(data, provider.is_appending(), Instant::now())
                         {
                             ui.ctx().request_repaint_after(delay);
                         }
                     }
+                    Ok(None) => {}
+                    Err(message) => {
+                        choice.clear();
+                        egui::Frame::new()
+                            .fill(theme::ERROR_SURFACE)
+                            .stroke(egui::Stroke::new(
+                                1.0_f32,
+                                theme::with_alpha(theme::ERROR, 64),
+                            ))
+                            .corner_radius(8.0)
+                            .inner_margin(egui::Margin::symmetric(8, 3))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new(crate::i18n::t(
+                                        lang,
+                                        "Unable to read processes right now",
+                                        "暂时无法读取进程",
+                                    ))
+                                    .size(theme::CAPTION_TEXT_SIZE)
+                                    .color(theme::ERROR),
+                                )
+                                .on_hover_text(message);
+                            });
+                    }
+                    _ => {}
                 }
-                Ok(None) => {}
-                Err(message) => {
-                    choice.clear();
-                    egui::Frame::new()
-                        .fill(theme::ERROR_SURFACE)
-                        .stroke(egui::Stroke::new(
-                            1.0_f32,
-                            theme::with_alpha(theme::ERROR, 64),
-                        ))
-                        .corner_radius(8.0)
-                        .inner_margin(egui::Margin::symmetric(8, 3))
-                        .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(crate::i18n::t(
-                                    lang,
-                                    "Unable to read processes right now",
-                                    "暂时无法读取进程",
-                                ))
-                                .size(theme::CAPTION_TEXT_SIZE)
-                                .color(theme::ERROR),
-                            )
-                            .on_hover_text(message);
-                        });
-                }
-                _ => {}
             }
             if let Some(catalog) = choice.shown.as_ref() {
                 for owner in &catalog.rows {
@@ -435,7 +439,9 @@ impl Analyzer {
                     }
                 }
             }
-            ui.ctx().data_mut(|d| d.insert_temp(key, choice));
+            if !collapsing {
+                ui.ctx().data_mut(|d| d.insert_temp(key, choice));
+            }
         }
 
         if self.timeline_tracks_memo.generation != gen {
@@ -443,9 +449,12 @@ impl Analyzer {
             self.timeline_tracks_memo.generation = gen;
         }
         let cache = &mut self.timeline_tracks_memo.paged_geometry;
+        let bins_cache = &mut self.timeline_tracks_memo.paged_bins;
         let mut visible = Vec::new();
         let mut action = None;
-        provider.begin_tracks();
+        if !collapsing {
+            provider.begin_tracks();
+        }
         ui.scope(|ui| {
             let scroll = &mut ui.style_mut().spacing.scroll;
             scroll.floating = true;
@@ -462,8 +471,16 @@ impl Analyzer {
             }
             area.show_rows(ui, TRACK_ROW_HEIGHT, rows.len(), |ui, indices| {
                 for row in &rows[indices] {
-                    let result = provider.lane_bins(&row.key, &row.rule, ui.ctx());
-                    let waiting = matches!(result, Ok(None));
+                    let (result, waiting) = if collapsing {
+                        (Ok(bins_cache.get(&row.key).cloned()), false)
+                    } else {
+                        let res = provider.lane_bins(&row.key, &row.rule, ui.ctx());
+                        let waiting = matches!(res, Ok(None));
+                        if let Ok(Some(ref bins)) = res {
+                            bins_cache.insert(row.key.clone(), bins.clone());
+                        }
+                        (res, waiting)
+                    };
                     let tooltip = result.as_ref().err().unwrap_or(&row.tooltip);
                     let data = result.as_ref().ok().and_then(Option::as_ref);
                     let geometry = cache.entry(row.key.clone()).or_default();
@@ -494,8 +511,11 @@ impl Analyzer {
                 }
             });
         });
-        provider.end_tracks();
-        cache.retain(|scope, _| visible.contains(scope));
+        if !collapsing {
+            provider.end_tracks();
+            cache.retain(|scope, _| visible.contains(scope));
+            bins_cache.retain(|scope, _| visible.contains(scope));
+        }
         self.apply_lane_action(ui, range, action);
     }
 }

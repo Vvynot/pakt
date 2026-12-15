@@ -18,5 +18,5 @@ keywords = ["network", "packet-analyzer", "pcap", "pcapng", "wireshark"]
 categories = ["network-programming", "command-line-utilities", "visualization"]
 
 [workspace.metadata.pakt]
-version = "0.21.13"
-build = 133
+version = "0.21.14"
+build = 134

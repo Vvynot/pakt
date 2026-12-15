@@ -562,7 +562,12 @@ impl Snapshot<'_> {
         q.bind(&rows.bindings())?;
         let mut overflow_stmt: Option<crate::sqlite::Query<'_>> = None;
         let mut edges = BTreeMap::<(usize, usize), Edge>::new();
+        let mut rows_seen: usize = 0;
         while let Some(row) = q.next()? {
+            if rows_seen & 0xff == 0 && cancelled.load(Ordering::Relaxed) {
+                return Err("视窗查询已取消".into());
+            }
+            rows_seen = rows_seen.wrapping_add(1);
             let indexes = [
                 visible[0].get(&row.int(0)?).copied(),
                 visible[1].get(&row.int(1)?).copied(),

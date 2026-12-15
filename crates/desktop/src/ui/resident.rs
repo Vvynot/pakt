@@ -212,6 +212,10 @@ impl Analyzer {
         self.capture_save.is_some()
             || self.selection_export_rx.is_some()
             || self.indexed_save_rx.is_some()
+            || self
+                .opened_index
+                .as_ref()
+                .is_some_and(IndexedArchive::export_in_progress)
             || self.managed_capture_busy()
             || !self.analysis_report_jobs.is_empty()
     }
@@ -678,6 +682,34 @@ impl SharedAnalyzer {
             });
             ctx.data_mut(|d| d.insert_temp(save_id, save_on_stop));
         }
+        let reenable_menu_bar = choice == Closing::Background && !settings.show_menu_bar;
+        if reenable_menu_bar {
+            presentation::change(ctx, |p| p.show_menu_bar = true);
+            settings = presentation::current(ctx);
+            let flush = client.pump(
+                crate::resident::MenuBarStyle::from(settings.effective_menu_bar_style()),
+                settings.show_menu_bar,
+                settings.disk_reserve.gib(),
+            );
+            if let Some(style) = flush.style_changed {
+                let next_style = match style {
+                    crate::resident::MenuBarStyle::IconOnly => presentation::MenuBarStyle::IconOnly,
+                    crate::resident::MenuBarStyle::TotalRate => {
+                        presentation::MenuBarStyle::TotalRate
+                    }
+                    crate::resident::MenuBarStyle::DualRate => presentation::MenuBarStyle::DualRate,
+                };
+                presentation::change(ctx, |p| p.set_menu_bar_style(next_style));
+            }
+            if let Some(e) = flush.issue {
+                local.status = e;
+            }
+            ctx.request_repaint();
+            for event in flush.events {
+                local.handle_capture_event(event);
+            }
+        }
+        let client = local.capture.companion.as_mut().unwrap();
         let result = match choice {
             Closing::Ask => return false,
             Closing::Save => client.stop_then_close(),
@@ -686,20 +718,8 @@ impl SharedAnalyzer {
         };
         match result {
             Ok(()) => {
-                let reenable_menu_bar = choice == Closing::Background && !settings.show_menu_bar;
-                let remember = client.remember;
-                if reenable_menu_bar || remember {
-                    presentation::change(ctx, |p| {
-                        if reenable_menu_bar {
-                            p.show_menu_bar = true;
-                        }
-                        if remember {
-                            p.close = choice;
-                        }
-                    });
-                    if reenable_menu_bar {
-                        ctx.request_repaint();
-                    }
+                if client.remember {
+                    presentation::change(ctx, |p| p.close = choice);
                     client.remember = false;
                 }
             }
