@@ -214,6 +214,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
       TAG: ${{ needs.resolve-version.outputs.tag }}
       VERSION: ${{ needs.resolve-version.outputs.version }}
       IS_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
@@ -233,10 +234,10 @@ jobs:
       - name: Create or update GitHub Release
         working-directory: release-assets
         run: |
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" pakt-* SHA256SUMS.txt --clobber
+          if gh release view "${TAG}" --repo "${GH_REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" pakt-* SHA256SUMS.txt --repo "${GH_REPO}" --clobber
           else
-            FLAGS=(--title "Pakt ${TAG}" --generate-notes)
+            FLAGS=(--repo "${GH_REPO}" --title "Pakt ${TAG}" --generate-notes)
             if [ "${IS_DRAFT}" = "true" ]; then
               FLAGS+=(--draft)
             fi
