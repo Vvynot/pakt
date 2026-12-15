@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+title: "Pakt: Native Packet, Timeline & Topology Workbench in Rust"
+message: "If you reference or build upon Pakt in academic work, benchmarks, or derivative tooling, please cite it as below."
+type: software
+authors:
+  - alias: "Vvynot"
+repository-code: "https://github.com/Vvynot/pakt"
+url: "https://vvynot.github.io/pakt"
+abstract: >-
+  Pakt is a cross-platform network packet capture, protocol dissection,
+  synchronized log-scale timeline, and interactive bipartite topology workbench
+  written in Rust for macOS, Windows, and Linux. It combines a zero-UI L2-L7
+  protocol kernel, an SQLite covering-index paged-history engine for multi-million
+  frame captures in bounded RAM, zero-driver OS capture backends (Apple PKTAP/BPF,
+  Windows Packet Monitor/SIO_RCVALL, Linux AF_PACKET TPACKET_V3), and a headless
+  OpenSSH remote capture agent.
+keywords:
+  - rust
+  - packet-analyzer
+  - network-observability
+  - pcap
+  - pcapng
+  - sqlite
+  - topology
+  - protocol-dissector
+license: "MIT OR Apache-2.0"
+version: "0.21.13"
+date-released: "2026-12-15"

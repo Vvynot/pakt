@@ -1,0 +1,400 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" role="img" aria-label="Pakt Desktop Workbench — Synchronized Log Timeline, Bipartite Topology, and Byte-Level Hex Inspector">
+  <defs>
+    <clipPath id="wbWinClip_light">
+      <rect x="8" y="8" width="1184" height="644" rx="14"/>
+    </clipPath>
+    <clipPath id="wbDetClip_light">
+      <rect x="24" y="122" width="1152" height="94" rx="8"/>
+    </clipPath>
+    <clipPath id="wbOvClip_light">
+      <rect x="24" y="86" width="1152" height="28" rx="6"/>
+    </clipPath>
+    <linearGradient id="wbQuicFill_light" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0891b2" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#0891b2" stop-opacity="0.03"/>
+    </linearGradient>
+    <linearGradient id="wbTcpFill_light" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2563eb" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#2563eb" stop-opacity="0.03"/>
+    </linearGradient>
+    <linearGradient id="wbUdpFill_light" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#9333ea" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#9333ea" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="wbEdgeQuic_light" gradientUnits="userSpaceOnUse" x1="242" y1="316" x2="556" y2="316">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#0891b2"/>
+    </linearGradient>
+    <linearGradient id="wbEdgeTcp_light" gradientUnits="userSpaceOnUse" x1="242" y1="323" x2="556" y2="382">
+      <stop offset="0%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Seamless canvas backdrop -->
+  <rect x="0" y="0" width="1200" height="660" fill="#ffffff"/>
+
+  <!-- Subtle outer window drop frame -->
+  <rect x="6" y="7" width="1188" height="648" rx="15" fill="#1f2328" fill-opacity="0.08"/>
+
+  <g clip-path="url(#wbWinClip_light)">
+    <!-- Window Body -->
+    <rect x="8" y="8" width="1184" height="644" fill="#ffffff"/>
+
+    <!-- 1. TOP WINDOW CHROME (y=8..56) -->
+    <rect x="8" y="8" width="1184" height="48" fill="#f6f8fa"/>
+    <line x1="8" y1="56" x2="1192" y2="56" stroke="#d0d7de" stroke-width="1"/>
+
+    <!-- macOS traffic lights -->
+    <circle cx="30" cy="32" r="5.5" fill="#ff5f56"/>
+    <circle cx="48" cy="32" r="5.5" fill="#ffbd2e"/>
+    <circle cx="66" cy="32" r="5.5" fill="#27c93f"/>
+
+    <!-- Source selector pill -->
+    <g transform="translate(88, 19)">
+      <rect width="272" height="26" rx="7" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+      <circle cx="14" cy="13" r="3.6" fill="#059669"/>
+      <text x="24" y="16.8" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">en0 · Live</text>
+      <line x1="100" y1="6" x2="100" y2="20" stroke="#d0d7de" stroke-width="1"/>
+      <text x="110" y="16.8" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="600">Network Lab.pcapng</text>
+      <path d="M 254 11 L 258 15 L 262 11" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+
+    <!-- Local | Remote segmented switch -->
+    <g transform="translate(508, 19)">
+      <rect width="184" height="26" rx="7" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+      <rect x="2" y="2" width="90" height="22" rx="5.5" fill="#ffffff" stroke="#d0d7de" stroke-width="0.8"/>
+      <text x="47" y="16.8" text-anchor="middle" fill="#1f2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" font-weight="600">Local</text>
+      <text x="138" y="16.8" text-anchor="middle" fill="#656d76" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" font-weight="500">Remote</text>
+    </g>
+
+    <!-- Stop Capture + Settings -->
+    <g transform="translate(958, 19)">
+      <rect width="118" height="26" rx="7" fill="#fef2f2" stroke="#fca5a5" stroke-opacity="0.65" stroke-width="1"/>
+      <rect x="13" y="9" width="8" height="8" rx="1.6" fill="#dc2626"/>
+      <text x="28" y="16.8" fill="#dc2626" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" font-weight="600">Stop Capture</text>
+    </g>
+    <g transform="translate(1086, 19)">
+      <rect width="90" height="26" rx="7" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+      <circle cx="17" cy="13" r="4.2" fill="none" stroke="#656d76" stroke-width="1.4"/>
+      <circle cx="17" cy="13" r="1.4" fill="#656d76"/>
+      <text x="28" y="16.8" fill="#1f2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" font-weight="500">Settings</text>
+    </g>
+
+    <!-- 2. SYNCHRONIZED LOG-SCALE TIMELINE (y=56..226) -->
+    <rect x="8" y="56" width="1184" height="170" fill="#fafbfc"/>
+    <line x1="8" y1="226" x2="1192" y2="226" stroke="#d0d7de" stroke-width="1"/>
+
+    <!-- Timeline subheader -->
+    <text x="26" y="73.5" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2" font-weight="700" letter-spacing="0.8">TIMELINE</text>
+    <circle cx="108" cy="70" r="3.4" fill="#2563eb"/><text x="117" y="73.5" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600">TCP</text><circle cx="162" cy="70" r="3.4" fill="#0891b2"/><text x="171" y="73.5" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600">QUIC</text><circle cx="224" cy="70" r="3.4" fill="#9333ea"/><text x="233" y="73.5" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600">UDP</text><circle cx="280" cy="70" r="3.4" fill="#d97706"/><text x="289" y="73.5" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600">DNS</text><circle cx="336" cy="70" r="3.4" fill="#dc2626"/><text x="345" y="73.5" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600">ICMP</text><circle cx="398" cy="70" r="3.4" fill="#059669"/><text x="407" y="73.5" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="600">ARP</text>
+
+    <!-- Right timeline controls -->
+    <g transform="translate(932, 60)">
+      <rect width="74" height="20" rx="5" fill="#eff6ff" fill-opacity="0.95" stroke="#2563eb" stroke-opacity="0.55" stroke-width="1"/>
+      <text x="37" y="13.5" text-anchor="middle" fill="#2563eb" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2" font-weight="600">Log Scale</text>
+    </g>
+    <g transform="translate(1014, 60)">
+      <rect width="48" height="20" rx="5" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+      <text x="24" y="13.5" text-anchor="middle" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2" font-weight="500">pkt/s</text>
+    </g>
+    <g transform="translate(1070, 60)">
+      <rect width="106" height="20" rx="5" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+      <text x="53" y="13.5" text-anchor="middle" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2" font-weight="600">Window: 19.6s</text>
+    </g>
+
+    <!-- Overview Rail (y=86..114) -->
+    <g clip-path="url(#wbOvClip_light)">
+      <rect x="24" y="86" width="1152" height="28" fill="#f6f8fa"/>
+      <path d="M 26.0 111.0 C 35.0 110.5, 61.0 109.3, 80.0 108.0 C 99.0 106.7, 120.0 103.3, 140.0 103.0 C 160.0 102.7, 180.0 106.5, 200.0 106.0 C 220.0 105.5, 240.0 100.2, 260.0 100.0 C 280.0 99.8, 300.0 105.2, 320.0 105.0 C 340.0 104.8, 360.0 99.2, 380.0 99.0 C 400.0 98.8, 420.0 104.2, 440.0 104.0 C 460.0 103.8, 480.0 99.5, 500.0 98.0 C 520.0 96.5, 540.0 95.8, 560.0 95.0 C 580.0 94.2, 600.0 92.8, 620.0 93.0 C 640.0 93.2, 660.0 96.3, 680.0 96.0 C 700.0 95.7, 720.0 91.3, 740.0 91.0 C 760.0 90.7, 780.0 93.8, 800.0 94.0 C 820.0 94.2, 840.0 91.7, 860.0 92.0 C 880.0 92.3, 900.0 96.2, 920.0 96.0 C 940.0 95.8, 960.0 91.3, 980.0 91.0 C 1000.0 90.7, 1020.0 94.2, 1040.0 94.0 C 1060.0 93.8, 1082.5 90.2, 1100.0 90.0 C 1117.5 89.8, 1132.7 92.7, 1145.0 93.0 C 1157.3 93.3, 1169.2 92.2, 1174.0 92.0 L 1174.0 114.0 L 26.0 114.0 Z" fill="#2563eb" fill-opacity="0.24"/>
+      <path d="M 26.0 111.0 C 35.0 110.5, 61.0 109.3, 80.0 108.0 C 99.0 106.7, 120.0 103.3, 140.0 103.0 C 160.0 102.7, 180.0 106.5, 200.0 106.0 C 220.0 105.5, 240.0 100.2, 260.0 100.0 C 280.0 99.8, 300.0 105.2, 320.0 105.0 C 340.0 104.8, 360.0 99.2, 380.0 99.0 C 400.0 98.8, 420.0 104.2, 440.0 104.0 C 460.0 103.8, 480.0 99.5, 500.0 98.0 C 520.0 96.5, 540.0 95.8, 560.0 95.0 C 580.0 94.2, 600.0 92.8, 620.0 93.0 C 640.0 93.2, 660.0 96.3, 680.0 96.0 C 700.0 95.7, 720.0 91.3, 740.0 91.0 C 760.0 90.7, 780.0 93.8, 800.0 94.0 C 820.0 94.2, 840.0 91.7, 860.0 92.0 C 880.0 92.3, 900.0 96.2, 920.0 96.0 C 940.0 95.8, 960.0 91.3, 980.0 91.0 C 1000.0 90.7, 1020.0 94.2, 1040.0 94.0 C 1060.0 93.8, 1082.5 90.2, 1100.0 90.0 C 1117.5 89.8, 1132.7 92.7, 1145.0 93.0 C 1157.3 93.3, 1169.2 92.2, 1174.0 92.0" fill="none" stroke="#2563eb" stroke-width="1.2" stroke-opacity="0.8"/>
+      <!-- Dimmed outside-viewport veils -->
+      <rect x="24" y="86" width="496" height="28" fill="#ffffff" fill-opacity="0.50"/>
+      <rect x="1084" y="86" width="92" height="28" fill="#ffffff" fill-opacity="0.50"/>
+    </g>
+    <rect x="24" y="86" width="1152" height="28" rx="6" fill="none" stroke="#d0d7de" stroke-width="1"/>
+    <!-- Blue active viewport frame on overview rail -->
+    <rect x="520" y="85" width="564" height="30" rx="5" fill="#2563eb" fill-opacity="0.08" stroke="#2563eb" stroke-width="1.8"/>
+    <rect x="518" y="94" width="4" height="12" rx="2" fill="#2563eb"/>
+    <rect x="1082" y="94" width="4" height="12" rx="2" fill="#2563eb"/>
+
+    <!-- Detail Multi-Protocol Stacked Waveform (y=122..216) -->
+    <g clip-path="url(#wbDetClip_light)">
+      <rect x="24" y="122" width="1152" height="94" fill="#f6f8fa"/>
+
+      <!-- Log-scale horizontal hairlines -->
+      <g stroke="#1f2328" stroke-opacity="0.06" stroke-width="1">
+        <line x1="62" y1="138" x2="1176" y2="138"/>
+        <line x1="62" y1="170" x2="1176" y2="170"/>
+        <line x1="62" y1="202" x2="1176" y2="202"/>
+        <line x1="280" y1="122" x2="280" y2="216"/>
+        <line x1="518" y1="122" x2="518" y2="216"/>
+        <line x1="768" y1="122" x2="768" y2="216"/>
+        <line x1="1010" y1="122" x2="1010" y2="216"/>
+      </g>
+
+      <!-- Subtle total-wire veil behind active filter highlight -->
+      <path d="M 64.0 174.0 C 74.2 172.7, 104.8 169.7, 125.0 166.0 C 145.2 162.3, 165.0 153.0, 185.0 152.0 C 205.0 151.0, 225.0 161.3, 245.0 160.0 C 265.0 158.7, 285.0 145.7, 305.0 144.0 C 325.0 142.3, 345.0 151.0, 365.0 150.0 C 385.0 149.0, 405.0 138.7, 425.0 138.0 C 445.0 137.3, 465.0 146.8, 485.0 146.0 C 505.0 145.2, 525.0 135.8, 545.0 133.0 C 565.0 130.2, 585.0 128.8, 605.0 129.0 C 625.0 129.2, 645.0 133.8, 665.0 134.0 C 685.0 134.2, 705.0 128.7, 725.0 130.0 C 745.0 131.3, 765.0 139.0, 785.0 142.0 C 805.0 145.0, 825.0 148.7, 845.0 148.0 C 865.0 147.3, 885.0 138.7, 905.0 138.0 C 925.0 137.3, 945.0 144.7, 965.0 144.0 C 985.0 143.3, 1005.0 136.3, 1025.0 134.0 C 1045.0 131.7, 1069.5 131.0, 1085.0 130.0 C 1100.5 129.0, 1104.5 127.3, 1118.0 128.0 C 1131.5 128.7, 1158.0 133.0, 1166.0 134.0 L 1166.0 204.0 L 64.0 204.0 Z" fill="#656d76" fill-opacity="0.10"/>
+      <path d="M 64.0 174.0 C 74.2 172.7, 104.8 169.7, 125.0 166.0 C 145.2 162.3, 165.0 153.0, 185.0 152.0 C 205.0 151.0, 225.0 161.3, 245.0 160.0 C 265.0 158.7, 285.0 145.7, 305.0 144.0 C 325.0 142.3, 345.0 151.0, 365.0 150.0 C 385.0 149.0, 405.0 138.7, 425.0 138.0 C 445.0 137.3, 465.0 146.8, 485.0 146.0 C 505.0 145.2, 525.0 135.8, 545.0 133.0 C 565.0 130.2, 585.0 128.8, 605.0 129.0 C 625.0 129.2, 645.0 133.8, 665.0 134.0 C 685.0 134.2, 705.0 128.7, 725.0 130.0 C 745.0 131.3, 765.0 139.0, 785.0 142.0 C 805.0 145.0, 825.0 148.7, 845.0 148.0 C 865.0 147.3, 885.0 138.7, 905.0 138.0 C 925.0 137.3, 945.0 144.7, 965.0 144.0 C 985.0 143.3, 1005.0 136.3, 1025.0 134.0 C 1045.0 131.7, 1069.5 131.0, 1085.0 130.0 C 1100.5 129.0, 1104.5 127.3, 1118.0 128.0 C 1131.5 128.7, 1158.0 133.0, 1166.0 134.0" fill="none" stroke="#656d76" stroke-opacity="0.34" stroke-width="1.1" stroke-dasharray="3 2"/>
+
+      <!-- Active filtered stacked waveform (Video Studio) -->
+      <path d="M 64.0 192.0 C 74.2 191.3, 104.8 190.7, 125.0 188.0 C 145.2 185.3, 165.0 177.3, 185.0 176.0 C 205.0 174.7, 225.0 181.7, 245.0 180.0 C 265.0 178.3, 285.0 167.7, 305.0 166.0 C 325.0 164.3, 345.0 171.0, 365.0 170.0 C 385.0 169.0, 405.0 161.0, 425.0 160.0 C 445.0 159.0, 465.0 166.7, 485.0 164.0 C 505.0 161.3, 525.0 148.5, 545.0 144.0 C 565.0 139.5, 585.0 137.3, 605.0 137.0 C 625.0 136.7, 645.0 141.7, 665.0 142.0 C 685.0 142.3, 705.0 136.7, 725.0 139.0 C 745.0 141.3, 765.0 152.2, 785.0 156.0 C 805.0 159.8, 825.0 162.3, 845.0 162.0 C 865.0 161.7, 885.0 154.7, 905.0 154.0 C 925.0 153.3, 945.0 159.0, 965.0 158.0 C 985.0 157.0, 1005.0 150.7, 1025.0 148.0 C 1045.0 145.3, 1069.5 143.7, 1085.0 142.0 C 1100.5 140.3, 1104.5 137.7, 1118.0 138.0 C 1131.5 138.3, 1158.0 143.0, 1166.0 144.0 L 1166.0 204.0 L 64.0 204.0 Z" fill="url(#wbQuicFill_light)"/>
+      <path d="M 64.0 192.0 C 74.2 191.3, 104.8 190.7, 125.0 188.0 C 145.2 185.3, 165.0 177.3, 185.0 176.0 C 205.0 174.7, 225.0 181.7, 245.0 180.0 C 265.0 178.3, 285.0 167.7, 305.0 166.0 C 325.0 164.3, 345.0 171.0, 365.0 170.0 C 385.0 169.0, 405.0 161.0, 425.0 160.0 C 445.0 159.0, 465.0 166.7, 485.0 164.0 C 505.0 161.3, 525.0 148.5, 545.0 144.0 C 565.0 139.5, 585.0 137.3, 605.0 137.0 C 625.0 136.7, 645.0 141.7, 665.0 142.0 C 685.0 142.3, 705.0 136.7, 725.0 139.0 C 745.0 141.3, 765.0 152.2, 785.0 156.0 C 805.0 159.8, 825.0 162.3, 845.0 162.0 C 865.0 161.7, 885.0 154.7, 905.0 154.0 C 925.0 153.3, 945.0 159.0, 965.0 158.0 C 985.0 157.0, 1005.0 150.7, 1025.0 148.0 C 1045.0 145.3, 1069.5 143.7, 1085.0 142.0 C 1100.5 140.3, 1104.5 137.7, 1118.0 138.0 C 1131.5 138.3, 1158.0 143.0, 1166.0 144.0" fill="none" stroke="#0891b2" stroke-width="2.0"/>
+
+      <path d="M 64.0 198.0 C 74.2 197.5, 104.8 196.7, 125.0 195.0 C 145.2 193.3, 165.0 188.8, 185.0 188.0 C 205.0 187.2, 225.0 191.0, 245.0 190.0 C 265.0 189.0, 285.0 182.8, 305.0 182.0 C 325.0 181.2, 345.0 185.7, 365.0 185.0 C 385.0 184.3, 405.0 178.8, 425.0 178.0 C 445.0 177.2, 465.0 182.0, 485.0 180.0 C 505.0 178.0, 525.0 169.2, 545.0 166.0 C 565.0 162.8, 585.0 161.2, 605.0 161.0 C 625.0 160.8, 645.0 164.7, 665.0 165.0 C 685.0 165.3, 705.0 161.2, 725.0 163.0 C 745.0 164.8, 765.0 173.2, 785.0 176.0 C 805.0 178.8, 825.0 180.3, 845.0 180.0 C 865.0 179.7, 885.0 174.3, 905.0 174.0 C 925.0 173.7, 945.0 178.7, 965.0 178.0 C 985.0 177.3, 1005.0 172.0, 1025.0 170.0 C 1045.0 168.0, 1069.5 167.2, 1085.0 166.0 C 1100.5 164.8, 1104.5 162.7, 1118.0 163.0 C 1131.5 163.3, 1158.0 167.2, 1166.0 168.0 L 1166.0 204.0 L 64.0 204.0 Z" fill="url(#wbTcpFill_light)"/>
+      <path d="M 64.0 198.0 C 74.2 197.5, 104.8 196.7, 125.0 195.0 C 145.2 193.3, 165.0 188.8, 185.0 188.0 C 205.0 187.2, 225.0 191.0, 245.0 190.0 C 265.0 189.0, 285.0 182.8, 305.0 182.0 C 325.0 181.2, 345.0 185.7, 365.0 185.0 C 385.0 184.3, 405.0 178.8, 425.0 178.0 C 445.0 177.2, 465.0 182.0, 485.0 180.0 C 505.0 178.0, 525.0 169.2, 545.0 166.0 C 565.0 162.8, 585.0 161.2, 605.0 161.0 C 625.0 160.8, 645.0 164.7, 665.0 165.0 C 685.0 165.3, 705.0 161.2, 725.0 163.0 C 745.0 164.8, 765.0 173.2, 785.0 176.0 C 805.0 178.8, 825.0 180.3, 845.0 180.0 C 865.0 179.7, 885.0 174.3, 905.0 174.0 C 925.0 173.7, 945.0 178.7, 965.0 178.0 C 985.0 177.3, 1005.0 172.0, 1025.0 170.0 C 1045.0 168.0, 1069.5 167.2, 1085.0 166.0 C 1100.5 164.8, 1104.5 162.7, 1118.0 163.0 C 1131.5 163.3, 1158.0 167.2, 1166.0 168.0" fill="none" stroke="#2563eb" stroke-width="1.8"/>
+
+      <path d="M 64.0 202.0 C 84.2 201.2, 144.8 198.3, 185.0 197.0 C 225.2 195.7, 265.0 194.8, 305.0 194.0 C 345.0 193.2, 385.0 193.5, 425.0 192.0 C 465.0 190.5, 505.0 186.0, 545.0 185.0 C 585.0 184.0, 625.0 184.8, 665.0 186.0 C 705.0 187.2, 745.0 191.3, 785.0 192.0 C 825.0 192.7, 865.0 191.0, 905.0 190.0 C 945.0 189.0, 989.5 187.0, 1025.0 186.0 C 1060.5 185.0, 1094.5 183.8, 1118.0 184.0 C 1141.5 184.2, 1158.0 186.5, 1166.0 187.0 L 1166.0 204.0 L 64.0 204.0 Z" fill="url(#wbUdpFill_light)"/>
+      <path d="M 64.0 202.0 C 84.2 201.2, 144.8 198.3, 185.0 197.0 C 225.2 195.7, 265.0 194.8, 305.0 194.0 C 345.0 193.2, 385.0 193.5, 425.0 192.0 C 465.0 190.5, 505.0 186.0, 545.0 185.0 C 585.0 184.0, 625.0 184.8, 665.0 186.0 C 705.0 187.2, 745.0 191.3, 785.0 192.0 C 825.0 192.7, 865.0 191.0, 905.0 190.0 C 945.0 189.0, 989.5 187.0, 1025.0 186.0 C 1060.5 185.0, 1094.5 183.8, 1118.0 184.0 C 1141.5 184.2, 1158.0 186.5, 1166.0 187.0" fill="none" stroke="#9333ea" stroke-width="1.3"/>
+
+      <path d="M 64 203 L 204 203 L 212 184 L 220 203 L 532 203 L 540 178 L 548 203 L 744 203 L 752 181 L 760 203 L 986 203 L 994 186 L 1002 203 L 1166 203" fill="none" stroke="#d97706" stroke-width="1.4" stroke-linejoin="round"/>
+
+      <!-- Brushed Time-Selection Band (19.6s) — stops cleanly at baseline y=204 above timestamps -->
+      <rect x="518" y="122" width="250" height="82" fill="#2563eb" fill-opacity="0.11"/>
+      <line x1="518" y1="122" x2="518" y2="204" stroke="#2563eb" stroke-width="1.6"/>
+      <line x1="768" y1="122" x2="768" y2="204" stroke="#2563eb" stroke-width="1.6"/>
+      <g transform="translate(612, 126)">
+        <rect width="62" height="19" rx="9.5" fill="#2563eb"/>
+        <text x="31" y="13" text-anchor="middle" fill="#ffffff" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700">19.6s</text>
+      </g>
+
+      <!-- LIVE vertical hairline — stops cleanly at baseline y=204 -->
+      <line x1="1118" y1="122" x2="1118" y2="204" stroke="#059669" stroke-width="1.6"/>
+      <circle cx="1118" cy="138" r="3.8" fill="#059669" stroke="#f6f8fa" stroke-width="1.4"/>
+      <g transform="translate(1124, 127)">
+        <rect width="44" height="18" rx="9" fill="#ecfdf5" stroke="#059669" stroke-opacity="0.6" stroke-width="1"/>
+        <text x="22" y="12.5" text-anchor="middle" fill="#047857" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5" font-weight="700">LIVE</text>
+      </g>
+
+      <!-- Log-scale Y-axis labels -->
+      <text x="54" y="141" text-anchor="end" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.8">10k</text>
+      <text x="54" y="173" text-anchor="end" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.8">100</text>
+      <text x="54" y="205" text-anchor="end" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.8">1</text>
+
+      <!-- Bottom X-axis time markers -->
+      <text x="68" y="213" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9">00:00</text>
+      <text x="280" y="213" text-anchor="middle" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9">00:15</text>
+      <text x="518" y="213" text-anchor="middle" fill="#2563eb" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" font-weight="600">00:32.4</text>
+      <text x="768" y="213" text-anchor="middle" fill="#2563eb" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9" font-weight="600">00:52.0</text>
+      <text x="1010" y="213" text-anchor="middle" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9">01:05</text>
+    </g>
+    <rect x="24" y="122" width="1152" height="94" rx="8" fill="none" stroke="#d0d7de" stroke-width="1"/>
+
+    <!-- 3. BOTTOM SPLIT: BIPARTITE TOPOLOGY (68%) + BYTE-LEVEL INSPECTOR (32%) -->
+    <line x1="804" y1="226" x2="804" y2="618" stroke="#d0d7de" stroke-width="1"/>
+
+    <!-- 3A. LEFT PANEL: INTERACTIVE BIPARTITE TOPOLOGY -->
+    <!-- Header row -->
+    <g transform="translate(24, 236)">
+      <rect width="150" height="26" rx="7" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+      <rect x="2" y="2" width="50" height="22" rx="5.5" fill="#ffffff" stroke="#d0d7de" stroke-width="0.8"/>
+      <text x="27" y="16.8" text-anchor="middle" fill="#1f2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">App</text>
+      <text x="77" y="16.8" text-anchor="middle" fill="#656d76" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">IP</text>
+      <text x="123" y="16.8" text-anchor="middle" fill="#656d76" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="500">Port</text>
+    </g>
+
+    <!-- Active Filter Chip: App: Video Studio × -->
+    <g transform="translate(186, 236)">
+      <rect width="166" height="26" rx="13" fill="#eff6ff" fill-opacity="0.95" stroke="#2563eb" stroke-width="1.2"/>
+      <circle cx="14" cy="13" r="3.5" fill="#0891b2"/>
+      <text x="24" y="16.8" fill="#1f2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600">App: Video Studio</text>
+      <text x="151" y="17.2" text-anchor="middle" fill="#2563eb" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700">×</text>
+    </g>
+
+    <text x="786" y="253" text-anchor="end" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">5 local · 5 remote · 2 active flows</text>
+
+    <!-- Topology column sublabels -->
+    <text x="28" y="281" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700" letter-spacing="0.7">LOCAL APPS</text>
+    <text x="399" y="281" text-anchor="middle" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700" letter-spacing="0.7">BIPARTITE FLOWS</text>
+    <text x="786" y="281" text-anchor="end" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700" letter-spacing="0.7">REMOTE ENDPOINTS</text>
+
+    <!-- Dimmed inactive flow edges -->
+    <g>
+      <path d="M 242 382 C 368 382, 430 510, 556 510" fill="none" stroke="#8c959f" stroke-opacity="0.34" stroke-width="1.8"/><path d="M 242 382 C 368 382, 430 446, 556 446" fill="none" stroke="#8c959f" stroke-opacity="0.34" stroke-width="1.4"/><path d="M 242 446 C 368 446, 430 510, 556 510" fill="none" stroke="#8c959f" stroke-opacity="0.34" stroke-width="1.6"/><path d="M 242 510 C 368 510, 430 574, 556 574" fill="none" stroke="#8c959f" stroke-opacity="0.34" stroke-width="1.5"/><path d="M 242 574 C 368 574, 430 446, 556 446" fill="none" stroke="#8c959f" stroke-opacity="0.34" stroke-width="1.2"/>
+    </g>
+
+    <!-- Vivid highlighted flow edges (Video Studio -> 203.0.113.42:443 & 198.51.100.18:443) -->
+    <g>
+      <!-- Soft glow halo underneath -->
+      <path d="M 242 316 C 368 316, 430 316, 556 316" fill="none" stroke="#0891b2" stroke-opacity="0.22" stroke-width="9" stroke-linecap="round"/>
+      <path d="M 242 316 C 368 316, 430 316, 556 316" fill="none" stroke="url(#wbEdgeQuic_light)" stroke-width="3.2" stroke-linecap="round"/>
+
+      <path d="M 242 323 C 368 323, 430 382, 556 382" fill="none" stroke="#2563eb" stroke-opacity="0.18" stroke-width="7" stroke-linecap="round"/>
+      <path d="M 242 323 C 368 323, 430 382, 556 382" fill="none" stroke="url(#wbEdgeTcp_light)" stroke-width="2.4" stroke-linecap="round"/>
+
+      <!-- Inline flow rate badges -->
+      <g transform="translate(340, 294)">
+        <rect width="120" height="20" rx="10" fill="#f6f8fa" stroke="#0891b2" stroke-opacity="0.75" stroke-width="1"/>
+        <text x="60" y="13.5" text-anchor="middle" fill="#0891b2" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700">QUIC · 1.42 MB/s</text>
+      </g>
+      <g transform="translate(352, 344)">
+        <rect width="104" height="20" rx="10" fill="#f6f8fa" stroke="#2563eb" stroke-opacity="0.75" stroke-width="1"/>
+        <text x="52" y="13.5" text-anchor="middle" fill="#2563eb" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700">TLS · 420 KB/s</text>
+      </g>
+    </g>
+
+    <!-- Local App Cards -->
+    
+      <g>
+        <rect x="24" y="292" width="218" height="52" rx="9" fill="#eff6ff" fill-opacity="0.95" stroke="#2563eb" stroke-width="1.8"/>
+        <circle cx="40" cy="311" r="4" fill="#0891b2" fill-opacity="1"/>
+        <text x="51" y="315" fill="#1f2328" fill-opacity="1" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700">Video Studio</text>
+        <text x="51" y="332" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2">PID 4182 · 1.84 MB/s</text>
+        <path d="M 188.0 322.0 C 188.9 321.3, 191.5 319.3, 193.2 318.0 C 194.9 316.7, 196.7 315.0, 198.4 314.0 C 200.1 313.0, 201.9 311.8, 203.6 312.0 C 205.3 312.2, 207.1 315.2, 208.8 315.0 C 210.5 314.8, 212.3 311.3, 214.0 311.0 C 215.7 310.7, 217.5 313.2, 219.2 313.0 C 220.9 312.8, 222.7 310.2, 224.4 310.0 C 226.1 309.8, 228.7 311.7, 229.6 312.0 L 229.6 327.0 L 188.0 327.0 Z" fill="#0891b2" fill-opacity="0.22"/><path d="M 188.0 322.0 C 188.9 321.3, 191.5 319.3, 193.2 318.0 C 194.9 316.7, 196.7 315.0, 198.4 314.0 C 200.1 313.0, 201.9 311.8, 203.6 312.0 C 205.3 312.2, 207.1 315.2, 208.8 315.0 C 210.5 314.8, 212.3 311.3, 214.0 311.0 C 215.7 310.7, 217.5 313.2, 219.2 313.0 C 220.9 312.8, 222.7 310.2, 224.4 310.0 C 226.1 309.8, 228.7 311.7, 229.6 312.0" fill="none" stroke="#0891b2" stroke-width="1.5" stroke-opacity="0.95" stroke-linecap="round"/>
+        <circle cx="242" cy="318" r="3.4" fill="#0891b2" stroke="#ffffff" stroke-width="1.3"/>
+      </g>
+      <g>
+        <rect x="24" y="356" width="218" height="52" rx="9" fill="#ffffff" fill-opacity="1" stroke="#d0d7de" stroke-width="1"/>
+        <circle cx="40" cy="375" r="4" fill="#2563eb" fill-opacity="0.7"/>
+        <text x="51" y="379" fill="#1f2328" fill-opacity="0.78" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600">Browser</text>
+        <text x="51" y="396" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2">PID 2041 · 412 KB/s</text>
+        <path d="M 188.0 387.0 C 188.9 386.7, 191.5 385.7, 193.2 385.0 C 194.9 384.3, 196.7 382.8, 198.4 383.0 C 200.1 383.2, 201.9 386.3, 203.6 386.0 C 205.3 385.7, 207.1 381.3, 208.8 381.0 C 210.5 380.7, 212.3 383.8, 214.0 384.0 C 215.7 384.2, 217.5 382.2, 219.2 382.0 C 220.9 381.8, 222.7 383.3, 224.4 383.0 C 226.1 382.7, 228.7 380.5, 229.6 380.0 L 229.6 391.0 L 188.0 391.0 Z" fill="#2563eb" fill-opacity="0.10"/><path d="M 188.0 387.0 C 188.9 386.7, 191.5 385.7, 193.2 385.0 C 194.9 384.3, 196.7 382.8, 198.4 383.0 C 200.1 383.2, 201.9 386.3, 203.6 386.0 C 205.3 385.7, 207.1 381.3, 208.8 381.0 C 210.5 380.7, 212.3 383.8, 214.0 384.0 C 215.7 384.2, 217.5 382.2, 219.2 382.0 C 220.9 381.8, 222.7 383.3, 224.4 383.0 C 226.1 382.7, 228.7 380.5, 229.6 380.0" fill="none" stroke="#2563eb" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+        <circle cx="242" cy="382" r="3.4" fill="#d0d7de" stroke="#ffffff" stroke-width="1.3"/>
+      </g>
+      <g>
+        <rect x="24" y="420" width="218" height="52" rx="9" fill="#ffffff" fill-opacity="1" stroke="#d0d7de" stroke-width="1"/>
+        <circle cx="40" cy="439" r="4" fill="#9333ea" fill-opacity="0.7"/>
+        <text x="51" y="443" fill="#1f2328" fill-opacity="0.78" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600">Cloud Sync</text>
+        <text x="51" y="460" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2">PID 1894 · 148 KB/s</text>
+        <path d="M 188.0 452.0 C 188.9 451.8, 191.5 451.5, 193.2 451.0 C 194.9 450.5, 196.7 449.2, 198.4 449.0 C 200.1 448.8, 201.9 450.2, 203.6 450.0 C 205.3 449.8, 207.1 448.2, 208.8 448.0 C 210.5 447.8, 212.3 448.5, 214.0 449.0 C 215.7 449.5, 217.5 451.3, 219.2 451.0 C 220.9 450.7, 222.7 447.5, 224.4 447.0 C 226.1 446.5, 228.7 447.8, 229.6 448.0 L 229.6 455.0 L 188.0 455.0 Z" fill="#9333ea" fill-opacity="0.10"/><path d="M 188.0 452.0 C 188.9 451.8, 191.5 451.5, 193.2 451.0 C 194.9 450.5, 196.7 449.2, 198.4 449.0 C 200.1 448.8, 201.9 450.2, 203.6 450.0 C 205.3 449.8, 207.1 448.2, 208.8 448.0 C 210.5 447.8, 212.3 448.5, 214.0 449.0 C 215.7 449.5, 217.5 451.3, 219.2 451.0 C 220.9 450.7, 222.7 447.5, 224.4 447.0 C 226.1 446.5, 228.7 447.8, 229.6 448.0" fill="none" stroke="#9333ea" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+        <circle cx="242" cy="446" r="3.4" fill="#d0d7de" stroke="#ffffff" stroke-width="1.3"/>
+      </g>
+      <g>
+        <rect x="24" y="484" width="218" height="52" rx="9" fill="#ffffff" fill-opacity="1" stroke="#d0d7de" stroke-width="1"/>
+        <circle cx="40" cy="503" r="4" fill="#2563eb" fill-opacity="0.7"/>
+        <text x="51" y="507" fill="#1f2328" fill-opacity="0.78" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600">SSH Agent</text>
+        <text x="51" y="524" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2">PID 912 · 28 KB/s</text>
+        <path d="M 188.0 516.0 C 188.9 516.0, 191.5 516.3, 193.2 516.0 C 194.9 515.7, 196.7 514.2, 198.4 514.0 C 200.1 513.8, 201.9 514.7, 203.6 515.0 C 205.3 515.3, 207.1 516.3, 208.8 516.0 C 210.5 515.7, 212.3 513.2, 214.0 513.0 C 215.7 512.8, 217.5 514.5, 219.2 515.0 C 220.9 515.5, 222.7 516.0, 224.4 516.0 C 226.1 516.0, 228.7 515.2, 229.6 515.0 L 229.6 519.0 L 188.0 519.0 Z" fill="#2563eb" fill-opacity="0.10"/><path d="M 188.0 516.0 C 188.9 516.0, 191.5 516.3, 193.2 516.0 C 194.9 515.7, 196.7 514.2, 198.4 514.0 C 200.1 513.8, 201.9 514.7, 203.6 515.0 C 205.3 515.3, 207.1 516.3, 208.8 516.0 C 210.5 515.7, 212.3 513.2, 214.0 513.0 C 215.7 512.8, 217.5 514.5, 219.2 515.0 C 220.9 515.5, 222.7 516.0, 224.4 516.0 C 226.1 516.0, 228.7 515.2, 229.6 515.0" fill="none" stroke="#2563eb" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+        <circle cx="242" cy="510" r="3.4" fill="#d0d7de" stroke="#ffffff" stroke-width="1.3"/>
+      </g>
+      <g>
+        <rect x="24" y="548" width="218" height="52" rx="9" fill="#ffffff" fill-opacity="1" stroke="#d0d7de" stroke-width="1"/>
+        <circle cx="40" cy="567" r="4" fill="#d97706" fill-opacity="0.7"/>
+        <text x="51" y="571" fill="#1f2328" fill-opacity="0.78" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="600">mDNS</text>
+        <text x="51" y="588" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2">PID 408 · 4.2 KB/s</text>
+        <path d="M 188.0 581.0 C 188.9 581.0, 191.5 581.3, 193.2 581.0 C 194.9 580.7, 196.7 579.0, 198.4 579.0 C 200.1 579.0, 201.9 580.8, 203.6 581.0 C 205.3 581.2, 207.1 580.0, 208.8 580.0 C 210.5 580.0, 212.3 581.3, 214.0 581.0 C 215.7 580.7, 217.5 578.0, 219.2 578.0 C 220.9 578.0, 222.7 580.7, 224.4 581.0 C 226.1 581.3, 228.7 580.2, 229.6 580.0 L 229.6 583.0 L 188.0 583.0 Z" fill="#d97706" fill-opacity="0.10"/><path d="M 188.0 581.0 C 188.9 581.0, 191.5 581.3, 193.2 581.0 C 194.9 580.7, 196.7 579.0, 198.4 579.0 C 200.1 579.0, 201.9 580.8, 203.6 581.0 C 205.3 581.2, 207.1 580.0, 208.8 580.0 C 210.5 580.0, 212.3 581.3, 214.0 581.0 C 215.7 580.7, 217.5 578.0, 219.2 578.0 C 220.9 578.0, 222.7 580.7, 224.4 581.0 C 226.1 581.3, 228.7 580.2, 229.6 580.0" fill="none" stroke="#d97706" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+        <circle cx="242" cy="574" r="3.4" fill="#d0d7de" stroke="#ffffff" stroke-width="1.3"/>
+      </g>
+
+    <!-- Remote Endpoint Cards -->
+    
+      <g>
+        <rect x="556" y="292" width="232" height="52" rx="9" fill="#eff6ff" fill-opacity="0.65" stroke="#0891b2" stroke-width="1.4"/>
+        <circle cx="572" cy="311" r="3.8" fill="#0891b2" fill-opacity="1"/>
+        <text x="583" y="315" fill="#1f2328" fill-opacity="1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700">203.0.113.42:443</text>
+        <text x="583" y="332" fill="#656d76" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">QUIC · media-edge.example</text>
+        <path d="M 736.0 321.0 C 736.9 320.3, 739.5 318.3, 741.2 317.0 C 742.9 315.7, 744.7 314.0, 746.4 313.0 C 748.1 312.0, 749.9 310.8, 751.6 311.0 C 753.3 311.2, 755.1 313.8, 756.8 314.0 C 758.5 314.2, 760.3 312.5, 762.0 312.0 C 763.7 311.5, 765.5 311.3, 767.2 311.0 C 768.9 310.7, 770.7 309.8, 772.4 310.0 C 774.1 310.2, 776.7 311.7, 777.6 312.0 L 777.6 327.0 L 736.0 327.0 Z" fill="#0891b2" fill-opacity="0.22"/><path d="M 736.0 321.0 C 736.9 320.3, 739.5 318.3, 741.2 317.0 C 742.9 315.7, 744.7 314.0, 746.4 313.0 C 748.1 312.0, 749.9 310.8, 751.6 311.0 C 753.3 311.2, 755.1 313.8, 756.8 314.0 C 758.5 314.2, 760.3 312.5, 762.0 312.0 C 763.7 311.5, 765.5 311.3, 767.2 311.0 C 768.9 310.7, 770.7 309.8, 772.4 310.0 C 774.1 310.2, 776.7 311.7, 777.6 312.0" fill="none" stroke="#0891b2" stroke-width="1.5" stroke-opacity="0.95" stroke-linecap="round"/>
+        <circle cx="556" cy="318" r="3.4" fill="#0891b2" stroke="#ffffff" stroke-width="1.3"/>
+      </g>
+      <g>
+        <rect x="556" y="356" width="232" height="52" rx="9" fill="#eff6ff" fill-opacity="0.65" stroke="#2563eb" stroke-width="1.4"/>
+        <circle cx="572" cy="375" r="3.8" fill="#2563eb" fill-opacity="1"/>
+        <text x="583" y="379" fill="#1f2328" fill-opacity="1" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="700">198.51.100.18:443</text>
+        <text x="583" y="396" fill="#656d76" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">TLS 1.3 · ingest.example</text>
+        <path d="M 736.0 387.0 C 736.9 386.5, 739.5 385.2, 741.2 384.0 C 742.9 382.8, 744.7 380.5, 746.4 380.0 C 748.1 379.5, 749.9 381.3, 751.6 381.0 C 753.3 380.7, 755.1 378.2, 756.8 378.0 C 758.5 377.8, 760.3 379.8, 762.0 380.0 C 763.7 380.2, 765.5 379.5, 767.2 379.0 C 768.9 378.5, 770.7 377.2, 772.4 377.0 C 774.1 376.8, 776.7 377.8, 777.6 378.0 L 777.6 391.0 L 736.0 391.0 Z" fill="#2563eb" fill-opacity="0.22"/><path d="M 736.0 387.0 C 736.9 386.5, 739.5 385.2, 741.2 384.0 C 742.9 382.8, 744.7 380.5, 746.4 380.0 C 748.1 379.5, 749.9 381.3, 751.6 381.0 C 753.3 380.7, 755.1 378.2, 756.8 378.0 C 758.5 377.8, 760.3 379.8, 762.0 380.0 C 763.7 380.2, 765.5 379.5, 767.2 379.0 C 768.9 378.5, 770.7 377.2, 772.4 377.0 C 774.1 376.8, 776.7 377.8, 777.6 378.0" fill="none" stroke="#2563eb" stroke-width="1.5" stroke-opacity="0.95" stroke-linecap="round"/>
+        <circle cx="556" cy="382" r="3.4" fill="#2563eb" stroke="#ffffff" stroke-width="1.3"/>
+      </g>
+      <g>
+        <rect x="556" y="420" width="232" height="52" rx="9" fill="#ffffff" fill-opacity="1" stroke="#d0d7de" stroke-width="1"/>
+        <circle cx="572" cy="439" r="3.8" fill="#d97706" fill-opacity="0.55"/>
+        <text x="583" y="443" fill="#1f2328" fill-opacity="0.72" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600">192.0.2.53:53</text>
+        <text x="583" y="460" fill="#8c959f" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">DNS · resolver.example</text>
+        <path d="M 736.0 453.0 C 736.9 452.8, 739.5 452.8, 741.2 452.0 C 742.9 451.2, 744.7 447.8, 746.4 448.0 C 748.1 448.2, 749.9 452.3, 751.6 453.0 C 753.3 453.7, 755.1 452.7, 756.8 452.0 C 758.5 451.3, 760.3 448.8, 762.0 449.0 C 763.7 449.2, 765.5 452.5, 767.2 453.0 C 768.9 453.5, 770.7 452.3, 772.4 452.0 C 774.1 451.7, 776.7 451.2, 777.6 451.0 L 777.6 455.0 L 736.0 455.0 Z" fill="#d97706" fill-opacity="0.10"/><path d="M 736.0 453.0 C 736.9 452.8, 739.5 452.8, 741.2 452.0 C 742.9 451.2, 744.7 447.8, 746.4 448.0 C 748.1 448.2, 749.9 452.3, 751.6 453.0 C 753.3 453.7, 755.1 452.7, 756.8 452.0 C 758.5 451.3, 760.3 448.8, 762.0 449.0 C 763.7 449.2, 765.5 452.5, 767.2 453.0 C 768.9 453.5, 770.7 452.3, 772.4 452.0 C 774.1 451.7, 776.7 451.2, 777.6 451.0" fill="none" stroke="#d97706" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+        <circle cx="556" cy="446" r="3.4" fill="#d0d7de" stroke="#ffffff" stroke-width="1.3"/>
+      </g>
+      <g>
+        <rect x="556" y="484" width="232" height="52" rx="9" fill="#ffffff" fill-opacity="1" stroke="#d0d7de" stroke-width="1"/>
+        <circle cx="572" cy="503" r="3.8" fill="#2563eb" fill-opacity="0.55"/>
+        <text x="583" y="507" fill="#1f2328" fill-opacity="0.72" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600">198.51.100.77:443</text>
+        <text x="583" y="524" fill="#8c959f" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">TCP · sync-api.example</text>
+        <path d="M 736.0 515.0 C 736.9 514.8, 739.5 514.5, 741.2 514.0 C 742.9 513.5, 744.7 512.2, 746.4 512.0 C 748.1 511.8, 749.9 513.3, 751.6 513.0 C 753.3 512.7, 755.1 510.3, 756.8 510.0 C 758.5 509.7, 760.3 510.5, 762.0 511.0 C 763.7 511.5, 765.5 512.8, 767.2 513.0 C 768.9 513.2, 770.7 512.3, 772.4 512.0 C 774.1 511.7, 776.7 511.2, 777.6 511.0 L 777.6 519.0 L 736.0 519.0 Z" fill="#2563eb" fill-opacity="0.10"/><path d="M 736.0 515.0 C 736.9 514.8, 739.5 514.5, 741.2 514.0 C 742.9 513.5, 744.7 512.2, 746.4 512.0 C 748.1 511.8, 749.9 513.3, 751.6 513.0 C 753.3 512.7, 755.1 510.3, 756.8 510.0 C 758.5 509.7, 760.3 510.5, 762.0 511.0 C 763.7 511.5, 765.5 512.8, 767.2 513.0 C 768.9 513.2, 770.7 512.3, 772.4 512.0 C 774.1 511.7, 776.7 511.2, 777.6 511.0" fill="none" stroke="#2563eb" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+        <circle cx="556" cy="510" r="3.4" fill="#d0d7de" stroke="#ffffff" stroke-width="1.3"/>
+      </g>
+      <g>
+        <rect x="556" y="548" width="232" height="52" rx="9" fill="#ffffff" fill-opacity="1" stroke="#d0d7de" stroke-width="1"/>
+        <circle cx="572" cy="567" r="3.8" fill="#9333ea" fill-opacity="0.55"/>
+        <text x="583" y="571" fill="#1f2328" fill-opacity="0.72" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" font-weight="600">203.0.113.9:22</text>
+        <text x="583" y="588" fill="#8c959f" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.5">TCP · bastion.example</text>
+        <path d="M 736.0 580.0 C 736.9 580.0, 739.5 580.2, 741.2 580.0 C 742.9 579.8, 744.7 579.3, 746.4 579.0 C 748.1 578.7, 749.9 577.8, 751.6 578.0 C 753.3 578.2, 755.1 579.8, 756.8 580.0 C 758.5 580.2, 760.3 579.3, 762.0 579.0 C 763.7 578.7, 765.5 578.0, 767.2 578.0 C 768.9 578.0, 770.7 578.8, 772.4 579.0 C 774.1 579.2, 776.7 579.0, 777.6 579.0 L 777.6 583.0 L 736.0 583.0 Z" fill="#9333ea" fill-opacity="0.10"/><path d="M 736.0 580.0 C 736.9 580.0, 739.5 580.2, 741.2 580.0 C 742.9 579.8, 744.7 579.3, 746.4 579.0 C 748.1 578.7, 749.9 577.8, 751.6 578.0 C 753.3 578.2, 755.1 579.8, 756.8 580.0 C 758.5 580.2, 760.3 579.3, 762.0 579.0 C 763.7 578.7, 765.5 578.0, 767.2 578.0 C 768.9 578.0, 770.7 578.8, 772.4 579.0 C 774.1 579.2, 776.7 579.0, 777.6 579.0" fill="none" stroke="#9333ea" stroke-width="1.5" stroke-opacity="0.55" stroke-linecap="round"/>
+        <circle cx="556" cy="574" r="3.4" fill="#d0d7de" stroke="#ffffff" stroke-width="1.3"/>
+      </g>
+
+    <!-- 3B. RIGHT PANEL: BYTE-LEVEL INSPECTOR DRAWER (x=804..1192) -->
+    <rect x="805" y="227" width="387" height="391" fill="#fafbfc"/>
+
+    <!-- Inspector header -->
+    <text x="820" y="252" fill="#1f2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" font-weight="700">Packet Inspector</text>
+    <g transform="translate(930, 237)">
+      <rect width="92" height="21" rx="6" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+      <text x="46" y="14.2" text-anchor="middle" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.2" font-weight="600">Frame #4,812</text>
+    </g>
+    <text x="1174" y="252" text-anchor="end" fill="#0891b2" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.8" font-weight="700">1,252 B · QUIC</text>
+    <line x1="805" y1="268" x2="1192" y2="268" stroke="#e5e9ef" stroke-width="1"/>
+
+    <!-- Decoded Protocol Tree -->
+    <text x="820" y="286" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.8" font-weight="700" letter-spacing="0.7">DECODED PROTOCOL TREE</text>
+
+    <!-- Tree Card -->
+    <rect x="818" y="294" width="356" height="148" rx="9" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
+
+    <!-- Row 1: Ethernet II -->
+    <text x="830" y="314" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">▸</text>
+    <text x="843" y="314" fill="#1f2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" font-weight="600">Ethernet II</text>
+    <text x="1162" y="314" text-anchor="end" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">14 B · 0x0800</text>
+    <line x1="828" y1="322" x2="1164" y2="322" stroke="#e5e9ef" stroke-width="1"/>
+
+    <!-- Row 2: IPv4 -->
+    <text x="830" y="339" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">▸</text>
+    <text x="843" y="339" fill="#1f2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" font-weight="600">IPv4</text>
+    <text x="1162" y="339" text-anchor="end" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">198.51.100.10 → 203.0.113.42</text>
+    <line x1="828" y1="347" x2="1164" y2="347" stroke="#e5e9ef" stroke-width="1"/>
+
+    <!-- Row 3: UDP (expanded) -->
+    <text x="830" y="364" fill="#9333ea" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">▾</text>
+    <circle cx="846" cy="360" r="3.2" fill="#9333ea"/>
+    <text x="855" y="364" fill="#1f2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" font-weight="700">UDP · 51100 → 443</text>
+    <text x="1162" y="364" text-anchor="end" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">Len 1218</text>
+
+    <!-- Selected UDP Port Field Row (highlighted!) -->
+    <rect x="826" y="372" width="340" height="24" rx="5" fill="#2563eb" fill-opacity="0.14" stroke="#2563eb" stroke-width="1"/>
+    <rect x="826" y="372" width="3.5" height="24" rx="1.7" fill="#2563eb"/>
+    <text x="839" y="388" fill="#1f2328" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.6" font-weight="700">Ports: 51100 → 443</text>
+    <text x="1158" y="388" text-anchor="end" fill="#2563eb" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700">bytes 34..37</text>
+
+    <!-- Subfield: checksum -->
+    <text x="839" y="409" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">Checksum: 0x8a4f (valid)</text>
+    <line x1="828" y1="416" x2="1164" y2="416" stroke="#e5e9ef" stroke-width="1"/>
+
+    <!-- Row 4: QUIC 1-RTT -->
+    <text x="830" y="433" fill="#0891b2" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">▸</text>
+    <circle cx="846" cy="429" r="3.2" fill="#0891b2"/>
+    <text x="855" y="433" fill="#1f2328" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.8" font-weight="600">QUIC 1-RTT</text>
+    <text x="1162" y="433" text-anchor="end" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">Short Hdr · DCID 8B</text>
+
+    <!-- Hex & ASCII Section Header -->
+    <text x="820" y="463" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.8" font-weight="700" letter-spacing="0.7">HEX &amp; ASCII DUMP</text>
+    <text x="1174" y="463" text-anchor="end" fill="#2563eb" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="600">0x0022..0x0025 (4 B)</text>
+
+    <!-- Hex & ASCII Box -->
+    <rect x="818" y="472" width="356" height="128" rx="9" fill="#f6f8fa" stroke="#d0d7de" stroke-width="1"/>
+    <!-- Vertical separator between Hex and ASCII -->
+    <line x1="1076" y1="482" x2="1076" y2="590" stroke="#e5e9ef" stroke-width="1"/>
+
+    <text x="828" y="498" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">0018</text><text x="876.0" y="498" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">7c</text><text x="900.5" y="498" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">3e</text><text x="925.0" y="498" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">c6</text><text x="949.5" y="498" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">33</text><text x="974.0" y="498" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">64</text><text x="998.5" y="498" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">0a</text><text x="1023.0" y="498" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">cb</text><text x="1047.5" y="498" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">00</text><text x="1086" y="498" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">|&gt;.3d...</text><rect x="921.0" y="509" width="100.0" height="18" rx="4" fill="#2563eb" fill-opacity="0.14" stroke="#2563eb" stroke-width="1.2"/><rect x="1099.8" y="509" width="27.2" height="18" rx="3" fill="#2563eb" fill-opacity="0.14" stroke="#2563eb" stroke-opacity="0.7" stroke-width="1"/><text x="828" y="522" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">0020</text><text x="876.0" y="522" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">71</text><text x="900.5" y="522" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">2a</text><text x="925.0" y="522" fill="#2563eb" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="700">c7</text><text x="949.5" y="522" fill="#2563eb" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="700">9c</text><text x="974.0" y="522" fill="#2563eb" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="700">01</text><text x="998.5" y="522" fill="#2563eb" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="700">bb</text><text x="1023.0" y="522" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">04</text><text x="1047.5" y="522" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">c2</text><text x="1086" y="522" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">q*......</text><text x="828" y="546" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">0028</text><text x="876.0" y="546" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">8a</text><text x="900.5" y="546" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">4f</text><text x="925.0" y="546" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">43</text><text x="949.5" y="546" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">8f</text><text x="974.0" y="546" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">29</text><text x="998.5" y="546" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">d1</text><text x="1023.0" y="546" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">04</text><text x="1047.5" y="546" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">7e</text><text x="1086" y="546" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">.OC.)..~</text><text x="828" y="570" fill="#8c959f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">0030</text><text x="876.0" y="570" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">9b</text><text x="900.5" y="570" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">51</text><text x="925.0" y="570" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">50</text><text x="949.5" y="570" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">41</text><text x="974.0" y="570" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">4b</text><text x="998.5" y="570" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">54</text><text x="1023.0" y="570" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">09</text><text x="1047.5" y="570" fill="#24292f" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.2" font-weight="400">f3</text><text x="1086" y="570" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">.QPAKT..</text>
+
+    <!-- Sleek right-gutter callout connector linking Selected Port Field -> 0x0022..0x0025 Hex Slice (zero text overlap!) -->
+    <path d="M 1166 384 L 1179 384 Q 1184 384 1184 389 L 1184 514 Q 1184 519 1179 519 L 1174 519" fill="none" stroke="#2563eb" stroke-opacity="0.65" stroke-width="1.4" stroke-dasharray="3 2.5"/>
+    <circle cx="1166" cy="384" r="2.8" fill="#2563eb"/>
+    <circle cx="1174" cy="519" r="2.8" fill="#2563eb"/>
+
+    <!-- 4. BOTTOM STATUS BAR (y=618..652) -->
+    <rect x="8" y="618" width="1184" height="34" fill="#f6f8fa"/>
+    <line x1="8" y1="618" x2="1192" y2="618" stroke="#d0d7de" stroke-width="1"/>
+    <circle cx="28" cy="635" r="3.6" fill="#059669"/>
+    <text x="39" y="638.8" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">14,240 frames  ·  0 kernel drops  ·  SQLite Paged History</text>
+    <text x="1176" y="638.8" text-anchor="end" fill="#656d76" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">English / 中文  ·  v0.21.13</text>
+  </g>
+
+  <!-- Crisp outer window hairline -->
+  <rect x="8" y="8" width="1184" height="644" rx="14" fill="none" stroke="#d0d7de" stroke-width="1.2"/>
+</svg>
