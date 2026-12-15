@@ -128,7 +128,7 @@ impl Page {
             && c.skipped <= c.matched
             && c.checksum_checked <= c.matched
             && c.checksum_mismatch <= c.checksum_checked
-            && c.dns_pairs <= c.transport
+            && c.dns_pairs <= c.transport.saturating_mul(32)
             && c.tcp_handshakes <= c.transport / 3
             && c.resets <= c.transport
             && c.possible_repeats <= c.transport
@@ -329,5 +329,62 @@ impl Cache {
         }
         self.0 = current;
         Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pipelined_tcp_dns_allows_up_to_32_pairs_per_transport_frame() {
+        let flows_view = View {
+            tab: Tab::Flows,
+            page: 0,
+        };
+        let mut page = Page {
+            view: flows_view,
+            coverage: Coverage {
+                checked: 2,
+                matched: 2,
+                transport: 2,
+                dns_pairs: 3,
+                ..Default::default()
+            },
+            totals: [0, 3, 0],
+            flows: Vec::new(),
+            events: Vec::new(),
+        };
+        assert!(
+            page.valid(&flows_view, 0, 2),
+            "pipelined TCP/53 with 3 DNS pairs across 2 transport frames must be valid"
+        );
+
+        let exchanges_view = View {
+            tab: Tab::Exchanges,
+            page: 0,
+        };
+        let exchanges_page = Page {
+            view: exchanges_view,
+            coverage: page.coverage.clone(),
+            totals: [0, 3, 0],
+            flows: Vec::new(),
+            events: (0..3)
+                .map(|idx| Event {
+                    kind: Kind::Dns,
+                    summary: format!("DNS query {idx}"),
+                    note: "TCP pipelined".into(),
+                    frames: vec![1, 2],
+                    elapsed_ns: Some(1_000),
+                })
+                .collect(),
+        };
+        assert!(exchanges_page.valid(&exchanges_view, 0, 2));
+
+        // Upper bound: exactly 32 pairs per transport frame passes; 32 * transport + 1 fails.
+        page.coverage.dns_pairs = 2 * 32;
+        assert!(page.valid(&flows_view, 0, 2));
+        page.coverage.dns_pairs = 2 * 32 + 1;
+        assert!(!page.valid(&flows_view, 0, 2));
     }
 }

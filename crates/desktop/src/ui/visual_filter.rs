@@ -307,7 +307,7 @@ fn condition_chip_localized<'host>(
         };
         return (label.clone(), label);
     }
-    let summary = crate::packet_filter_ui::condition_label(condition);
+    let summary = crate::packet_filter_ui::condition_label_localized(lang, condition);
     let label = match (condition.relation, &condition.predicate) {
         (
             FilterRelation::Is,
@@ -501,7 +501,7 @@ fn selected_chips_localized<'host>(
                 });
             }
         } else if let Ok(filter) = PacketFilterSet::from_rows(rows) {
-            let summary = crate::packet_filter_ui::filter_label(&filter);
+            let summary = crate::packet_filter_ui::filter_label_localized(lang, &filter);
             let excluded = filter
                 .groups()
                 .flatten()
@@ -521,8 +521,8 @@ fn selected_chips_localized<'host>(
 
 fn direction_display_label<'a>(lang: crate::i18n::Language, label: &'a str) -> &'a str {
     match label {
-        "入站" => crate::i18n::t(lang, "Inbound", "入站"),
-        "出站" => crate::i18n::t(lang, "Outbound", "出站"),
+        "入站" | "Inbound" => crate::i18n::t(lang, "Inbound", "入站"),
+        "出站" | "Outbound" => crate::i18n::t(lang, "Outbound", "出站"),
         other => other,
     }
 }
@@ -1919,6 +1919,54 @@ mod tests {
                 .iter()
                 .any(|(t, elided)| t == "409,600" && !elided),
             "formatted max count should render without elision"
+        );
+    }
+
+    #[test]
+    fn condition_and_compound_chips_localize_bidirectionally() {
+        use crate::i18n::Language;
+        use crate::source::packet_filter::{
+            DecodedField, FilterCondition, FilterPredicate, FilterRelation,
+        };
+
+        let excluded_dns = FilterCondition {
+            relation: FilterRelation::IsNot,
+            predicate: FilterPredicate::Protocol("DNS".into()),
+        };
+        let (en_label, en_detail) =
+            condition_chip_localized(Language::En, &excluded_dns, &|_| None);
+        assert_eq!(en_label, "Rule: Protocol is not DNS");
+        assert_eq!(en_detail, "Protocol is not DNS");
+        let (zh_label, zh_detail) =
+            condition_chip_localized(Language::ZhCn, &excluded_dns, &|_| None);
+        assert_eq!(zh_label, "条件: 协议 不等于 DNS");
+        assert_eq!(zh_detail, "协议 不等于 DNS");
+
+        let sni = FilterCondition {
+            relation: FilterRelation::Is,
+            predicate: DecodedField::TlsSni.predicate("TLS SNI", "example.com"),
+        };
+        let compound = PacketFilterSet::from_rows(vec![
+            vec![excluded_dns, sni],
+            vec![FilterCondition {
+                relation: FilterRelation::Is,
+                predicate: FilterPredicate::Protocol("TCP".into()),
+            }],
+        ])
+        .unwrap();
+        let model = Model {
+            advanced: compound,
+            ..Model::default()
+        };
+        let en_chips = selected_chips_localized(Language::En, &model, &|_| None);
+        assert_eq!(
+            en_chips[0].text,
+            "Rule: (Protocol is not DNS AND Server Name (TLS SNI) is example.com) OR Protocol is TCP"
+        );
+        let zh_chips = selected_chips_localized(Language::ZhCn, &model, &|_| None);
+        assert_eq!(
+            zh_chips[0].text,
+            "条件: （协议 不等于 DNS 且 服务器名称（TLS SNI） 等于 example.com） 或 协议 等于 TCP"
         );
     }
 }

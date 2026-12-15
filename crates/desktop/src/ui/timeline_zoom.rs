@@ -5,8 +5,8 @@ use eframe::egui::emath::GuiRounding;
 const RAIL_MIN: f32 = 36.;
 const RAIL_MAX: f32 = 104.;
 const STEP_WIDTH: f32 = theme::COMPACT_HEIGHT;
-const STEP_GAP: f32 = 2.;
-const DURATION_GAP: f32 = 4.;
+const STEP_GAP: f32 = 1.;
+const DIVIDER_W: f32 = 5.;
 
 fn zoom_rail_scroll_factor(dy: f32) -> Option<f64> {
     (dy.is_finite() && dy.abs() > 0.1).then(|| (-f64::from(dy) * 0.008).exp().clamp(0.75, 1.35))
@@ -27,7 +27,7 @@ impl ZoomLayout {
             crate::i18n::tr(ui.ctx(), "Window 88.8 h", "视窗 88.8 小时"),
         )
         .max(92.);
-        let fixed = duration + 2. * STEP_WIDTH + 6. * STEP_GAP + DURATION_GAP;
+        let fixed = duration + 2. * STEP_WIDTH + 4. * STEP_GAP + DIVIDER_W + 4.;
         let room = available - fixed;
         let show = room >= totals + RAIL_MIN;
         let rail = (room - if show { totals } else { 0. }).clamp(RAIL_MIN, RAIL_MAX);
@@ -61,12 +61,35 @@ impl Analyzer {
             width: group_width,
             ..
         } = layout;
+        // Cohesive zoom + window capsule: keeps `−`, log rail, `+`, and editable
+        // window span visually bound as one unified time-scale control.
+        let capsule_rect = Rect::from_min_size(
+            ui.cursor().min,
+            egui::vec2(group_width, theme::CONTROL_HEIGHT),
+        );
+        let editing_span = self.view_span_draft.is_some();
+        let capsule_border = if editing_span {
+            if self.view_span_error {
+                theme::ERROR
+            } else {
+                theme::ACCENT
+            }
+        } else {
+            theme::HAIRLINE
+        };
+        ui.painter().rect(
+            capsule_rect,
+            egui::CornerRadius::same(theme::controls::RADIUS),
+            theme::CANVAS,
+            Stroke::new(1.0_f32, capsule_border),
+            egui::StrokeKind::Inside,
+        );
         ui.allocate_ui_with_layout(
             egui::vec2(group_width, theme::CONTROL_HEIGHT),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = STEP_GAP;
-                ui.add_space(STEP_GAP);
+                ui.add_space(2.0);
                 let minus = theme::controls::step_button(
                     ui,
                     "−",
@@ -187,7 +210,15 @@ impl Analyzer {
                     self.set_view_span(span * 0.8, ZoomAnchor::CenterOrLive);
                 }
 
-                ui.add_space(DURATION_GAP);
+                let (sep_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(DIVIDER_W, theme::CONTROL_HEIGHT),
+                    egui::Sense::hover(),
+                );
+                ui.painter().vline(
+                    sep_rect.center().x,
+                    (sep_rect.center().y - 7.0)..=(sep_rect.center().y + 7.0),
+                    Stroke::new(1.0_f32, theme::HAIRLINE),
+                );
                 // Click-to-edit inline duration input ("视窗 25.4 秒").
                 if let Some(mut draft) = self.view_span_draft.take() {
                     let edit_id =
@@ -277,34 +308,36 @@ impl Analyzer {
                         Vec2::new(duration_slot_width, theme::CONTROL_HEIGHT),
                         egui::Sense::click(),
                     );
-                    let chip_fill = if chip_resp.is_pointer_button_down_on() {
-                        theme::SELECTION
-                    } else if chip_resp.hovered() {
-                        theme::ROLL_OVER
-                    } else {
-                        theme::CANVAS
-                    };
-                    let chip_border = if chip_resp.hovered() || chip_resp.has_focus() {
-                        theme::with_alpha(theme::ACCENT, 140)
-                    } else {
-                        theme::HAIRLINE
-                    };
-                    ui.painter().rect(
-                        chip_rect,
-                        6.0,
-                        chip_fill,
-                        Stroke::new(1.0_f32, chip_border),
-                        egui::StrokeKind::Inside,
-                    );
+                    if chip_resp.is_pointer_button_down_on() || chip_resp.hovered() {
+                        let fill = if chip_resp.is_pointer_button_down_on() {
+                            theme::SELECTION
+                        } else {
+                            theme::ROLL_OVER
+                        };
+                        ui.painter().rect_filled(
+                            chip_rect.shrink2(egui::vec2(1.0, 1.5)),
+                            egui::CornerRadius {
+                                nw: 3,
+                                sw: 3,
+                                ne: theme::controls::RADIUS - 1,
+                                se: theme::controls::RADIUS - 1,
+                            },
+                            fill,
+                        );
+                    }
                     if chip_resp.has_focus() {
-                        theme::focus(ui.painter(), chip_rect);
+                        theme::focus(ui.painter(), chip_rect.shrink(0.5));
                     }
                     theme::line(
                         ui.painter(),
-                        chip_rect.shrink2(egui::vec2(3., 0.)),
+                        chip_rect.shrink2(egui::vec2(4., 0.)),
                         &caption_text,
                         theme::numeric(theme::CONTROL_TEXT_SIZE),
-                        theme::INK,
+                        if chip_resp.hovered() {
+                            theme::ACCENT_STRONG
+                        } else {
+                            theme::INK
+                        },
                         egui::Align::Center,
                     );
                     let clock_tooltip = self.clock_span(

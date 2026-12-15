@@ -18,7 +18,7 @@ fn offset(ns: i128) -> String {
 }
 
 // Without distinct endpoints a loopback packet cannot be oriented by address alone.
-fn direction(reference: &Row, row: &Row) -> &'static str {
+fn direction(lang: crate::i18n::Language, reference: &Row, row: &Row) -> &'static str {
     let (Some(a), Some(b), Some(src), Some(dst)) = (
         &reference.source_ip,
         &reference.destination_ip,
@@ -30,15 +30,16 @@ fn direction(reference: &Row, row: &Row) -> &'static str {
     if a == b {
         ""
     } else if a == src && b == dst {
-        "同向"
+        crate::i18n::t(lang, "Fwd", "同向")
     } else if a == dst && b == src {
-        "反向"
+        crate::i18n::t(lang, "Rev", "反向")
     } else {
         ""
     }
 }
 
 pub(super) fn show(ui: &mut Ui, rows: &[Row], id: u64, generation: u64) -> Option<usize> {
+    let lang = crate::i18n::current(ui.ctx());
     let anchor = rows.iter().position(|r| r.packet_id == id)?;
     let reference = &rows[anchor];
     let key = ui.make_persistent_id("inspector-flow-position");
@@ -105,7 +106,7 @@ pub(super) fn show(ui: &mut Ui, rows: &[Row], id: u64, generation: u64) -> Optio
                 theme::line(
                     &painter,
                     column(4. + number, dir),
-                    direction(reference, row),
+                    direction(lang, reference, row),
                     egui::FontId::proportional(12.),
                     theme::MUTED,
                     Align::Center,
@@ -136,10 +137,18 @@ pub(super) fn show(ui: &mut Ui, rows: &[Row], id: u64, generation: u64) -> Optio
             response.on_hover_ui(|ui| {
                 ui.set_max_width(370.);
                 ui.label(&row.summary);
-                ui.small(format!(
-                    "相对 #{}  {}   ·   捕获 {} B，原长 {} B",
-                    id, stamp, row.captured_len, row.original_len
-                ));
+                let detail = if lang.is_en() {
+                    format!(
+                        "vs #{id}  {stamp}   ·   Captured {} B, wire {} B",
+                        row.captured_len, row.original_len
+                    )
+                } else {
+                    format!(
+                        "相对 #{id}  {stamp}   ·   捕获 {} B，原长 {} B",
+                        row.captured_len, row.original_len
+                    )
+                };
+                ui.small(detail);
             });
         }
     });

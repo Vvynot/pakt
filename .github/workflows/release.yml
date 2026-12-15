@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release tag (e.g. v0.21.14). Leave blank to infer from ProtocolAnalyzer.rc."
+        description: "Release tag (e.g. v0.21.15). Leave blank to infer from ProtocolAnalyzer.rc."
         required: false
         type: string
       draft:
@@ -96,7 +96,6 @@ jobs:
           python3 scripts/package_mac_local.py \
             --binary target/aarch64-apple-darwin/release/protocol-analyzer-desktop \
             --output dist/stage/Pakt.app \
-            --build "${GITHUB_RUN_NUMBER}" \
             --version "${VERSION}"
           cp target/aarch64-apple-darwin/release/protocol-analyzer-cli dist/stage/pakt-cli
           cp target/aarch64-apple-darwin/release/protocol-analyzer-agent dist/stage/pakt-agent

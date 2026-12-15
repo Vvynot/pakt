@@ -4,19 +4,71 @@ mod original_stream;
 use protocol_analyzer_core::{decode_frame_summary, Capture, PacketAddressFilter};
 use std::{
     env,
+    ffi::{OsStr, OsString},
     io::{self, Write},
+    path::Path,
     process,
 };
 const USAGE: &str = "Usage: pakt-cli interfaces | analyze <capture> | inspect <capture> [--mac <m>] [--src-mac <m>] [--dst-mac <m>] [--ip <ip>] [--src-ip <ip>] [--dst-ip <ip>] [--protocol <p>] | attribution <capture> | query <capture> <start-ns> <end-ns> [section | --section <section>] [--mac <m>] [--src-mac <m>] [--dst-mac <m>] [--ip <ip>] [--src-ip <ip>] [--dst-ip <ip>] [--protocol <p>] | export-original <capture> <destination> | export-range <capture> <start-ns> <end-ns> <destination> [--section <section>] | capture <interface> <seconds> <output.pcap>";
+
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+static CAPTURE_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "windows")]
+extern "system" fn console_ctrl_handler(_ctrl_type: u32) -> i32 {
+    CAPTURE_STOP.store(true, std::sync::atomic::Ordering::Release);
+    1
+}
+
+#[cfg(target_os = "windows")]
+fn install_capture_ctrl_handler() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<extern "system" fn(u32) -> i32>, add: i32) -> i32;
+    }
+    unsafe {
+        SetConsoleCtrlHandler(Some(console_ctrl_handler), 1);
+    }
+}
+
+#[cfg(target_os = "linux")]
+extern "C" fn capture_stop_signal(_sig: std::ffi::c_int) {
+    CAPTURE_STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(target_os = "linux")]
+fn install_capture_ctrl_handler() {
+    const SIGINT: std::ffi::c_int = 2;
+    const SIGTERM: std::ffi::c_int = 15;
+    extern "C" {
+        fn signal(sig: std::ffi::c_int, handler: extern "C" fn(std::ffi::c_int)) -> usize;
+    }
+    unsafe {
+        let _ = signal(SIGINT, capture_stop_signal);
+        let _ = signal(SIGTERM, capture_stop_signal);
+    }
+}
+
+fn arg_str<'a>(arg: &'a OsStr, label: &str) -> Result<&'a str, Box<dyn std::error::Error>> {
+    arg.to_str()
+        .ok_or_else(|| format!("invalid UTF-8 in {label}").into())
+}
+
 fn run(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = env::args().collect();
+    let args: Vec<OsString> = env::args_os().collect();
     run_args(out, &args)
 }
-fn run_args(out: &mut impl Write, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+fn run_args<S: AsRef<OsStr>>(
+    out: &mut impl Write,
+    args: &[S],
+) -> Result<(), Box<dyn std::error::Error>> {
     if args.len() < 2 {
         return Err(USAGE.into());
     }
-    match args[1].as_str() {
+    let Some(cmd) = args[1].as_ref().to_str() else {
+        return Err(USAGE.into());
+    };
+    match cmd {
         "-h" | "--help" if args.len() == 2 => {
             writeln!(out, "{USAGE}")?;
             return Ok(());
@@ -65,27 +117,44 @@ fn run_args(out: &mut impl Write, args: &[String]) -> Result<(), Box<dyn std::er
         "capture" if args.len() == 5 => {
             #[cfg(target_os = "linux")]
             {
-                let seconds = args[3].parse::<u64>().map_err(|e| e.to_string())?;
+                use std::sync::atomic::Ordering;
+
+                let interface = arg_str(args[2].as_ref(), "interface")?;
+                let seconds = arg_str(args[3].as_ref(), "capture duration")?
+                    .parse::<u64>()
+                    .map_err(|e| e.to_string())?;
                 if seconds == 0 || seconds > 3600 {
                     return Err("capture duration must be 1..=3600 seconds".into());
                 }
-                let (path, mut sidecar) = reserve_metadata(std::path::Path::new(&args[4]))?;
-                let result =
-                    protocol_analyzer_core::linux::capture_to_pcap(&args[2], seconds, &args[4])
-                        .map_err(|e| {
-                            format!(
-                                "{e}; {} is an incomplete reservation, not capture provenance",
-                                path.display()
-                            )
-                        })?;
-                let metadata=format!("backend=linux-af-packet\ninterface={:?}\nlinktype=1\nsnaplen=65535\ntimestamp=kernel-so-timestampns-realtime\npackets={}\ntruncated={}\nkernel_dropped={:?}\nfiltered=unknown\ndirection=not-recorded\nstop=duration-complete\nstate=complete\n",args[2],result.packets,result.truncated,result.dropped);
+                let output_path = Path::new(args[4].as_ref());
+                let (path, mut sidecar) = reserve_metadata(output_path)?;
+                CAPTURE_STOP.store(false, Ordering::Release);
+                install_capture_ctrl_handler();
+                let result = protocol_analyzer_core::linux::capture_to_pcap_interruptible(
+                    interface,
+                    seconds,
+                    output_path,
+                    &CAPTURE_STOP,
+                )
+                .map_err(|e| {
+                    format!(
+                        "{e}; {} is an incomplete reservation, not capture provenance",
+                        path.display()
+                    )
+                })?;
+                let stop_reason = if CAPTURE_STOP.load(Ordering::Acquire) {
+                    "interrupted"
+                } else {
+                    "duration-complete"
+                };
+                let metadata=format!("backend=linux-af-packet\ninterface={interface:?}\nlinktype=1\nsnaplen=65535\ntimestamp=kernel-so-timestampns-realtime\npackets={}\ntruncated={}\nkernel_dropped={:?}\nfiltered=unknown\ndirection=not-recorded\nstop={stop_reason}\nstate=complete\n",result.packets,result.truncated,result.dropped);
                 sidecar
                     .write_all(metadata.as_bytes())
                     .and_then(|_| sidecar.flush())
                     .map_err(|e| {
                         format!(
                             "capture saved to {}; metadata {} is incomplete: {e}",
-                            args[4],
+                            output_path.display(),
                             path.display()
                         )
                     })?;
@@ -106,61 +175,106 @@ fn run_args(out: &mut impl Write, args: &[String]) -> Result<(), Box<dyn std::er
                         windows_parse::{parse_windows_interface_id, WindowsInterfaceId},
                         WindowsLiveCapture,
                     },
-                    Knowledge, StopReason,
+                    LivePcapngWriter,
                 };
+                use std::sync::atomic::Ordering;
                 use std::time::{Duration, Instant};
 
-                let seconds = args[3].parse::<u64>().map_err(|e| e.to_string())?;
+                let interface = arg_str(args[2].as_ref(), "interface")?;
+                let seconds = arg_str(args[3].as_ref(), "capture duration")?
+                    .parse::<u64>()
+                    .map_err(|e| e.to_string())?;
                 if seconds == 0 || seconds > 3600 {
                     return Err("capture duration must be 1..=3600 seconds".into());
                 }
-                let target = parse_windows_interface_id(&args[2])?;
-                let (path, mut sidecar) = reserve_metadata(std::path::Path::new(&args[4]))?;
-                let (backend_tag,linktype,retention_note)=match target {
-                    WindowsInterfaceId::Raw(_)=>("windows-raw-sio-rcvall",101u32,None),
-                    WindowsInterfaceId::Pktmon(_)=>("windows-pktmon-live",1u32,Some("Independent adapter stream, maximum 9000 captured bytes per packet. Other link types excluded.")),
+                let target = parse_windows_interface_id(interface)?;
+                let output_path = Path::new(args[4].as_ref());
+                let (output_file, path, mut sidecar) = reserve_capture_output(output_path)?;
+                let (backend_tag, linktype, retention_note) = match target {
+                    WindowsInterfaceId::Raw(_) => ("windows-raw-sio-rcvall", 101u32, None),
+                    WindowsInterfaceId::Pktmon(_) => (
+                        "windows-pktmon-live",
+                        1u32,
+                        Some("Independent adapter stream, maximum 9000 captured bytes per packet. Other link types excluded."),
+                    ),
                 };
-                let cap=WindowsLiveCapture::start_interface(target,"",false).map_err(|e|
-                    format!("{e}; {} is an incomplete reservation, not capture provenance",path.display()))?;
-                let source=cap.source();
-                let (observations,terminal)=drive_windows_raw_capture(
-                    Duration::from_secs(seconds),Duration::from_secs(2),|n|cap.drain(n),
-                    ||cap.state(),||cap.stop(),std::thread::sleep,Instant::now,
-                );
-                let stats=cap.stats();
-                let queue_dropped=stats.queue_dropped;
-                let stop_reason = match &terminal {
-                    WindowsCaptureOutcome::Complete => StopReason::Completed,
-                    WindowsCaptureOutcome::Failed(reason) => StopReason::Failed(reason.clone()),
-                    WindowsCaptureOutcome::StopTimeout => {
-                        StopReason::Failed("capture worker did not stop within timeout".into())
-                    }
-                };
-                let mut session = Capture::from_observations(
-                    observations,
-                    source,
-                    stop_reason,
-                    Knowledge::Unknown,
-                    Knowledge::Unknown,
-                )?;
-                session.quality.application_dropped = Knowledge::Known(queue_dropped);
-                let retained_output = if !session.packets.is_empty() {
-                    session.export_live_pcapng(&args[4]).map_err(|e| {
-                        format!(
+                let cap = match WindowsLiveCapture::start_interface(target, "", false) {
+                    Ok(cap) => cap,
+                    Err(e) => {
+                        drop(output_file);
+                        let _ = std::fs::remove_file(output_path);
+                        return Err(format!(
                             "{e}; {} is an incomplete reservation, not capture provenance",
                             path.display()
                         )
-                    })?;
-                    true
-                } else {
-                    false
+                        .into());
+                    }
+                };
+                let source = cap.source();
+                let mut writer = match LivePcapngWriter::new(
+                    io::BufWriter::with_capacity(64 * 1024, output_file),
+                    linktype,
+                    1_000_000_000,
+                    0,
+                    0,
+                    source.interface.as_deref(),
+                    None,
+                ) {
+                    Ok(writer) => writer,
+                    Err(e) => {
+                        drop(cap);
+                        return Err(format!(
+                            "{e}; {} is an incomplete reservation, not capture provenance",
+                            path.display()
+                        )
+                        .into());
+                    }
+                };
+                CAPTURE_STOP.store(false, Ordering::Release);
+                install_capture_ctrl_handler();
+                let terminal = drive_windows_capture(
+                    Duration::from_secs(seconds),
+                    Duration::from_secs(2),
+                    &CAPTURE_STOP,
+                    |n| cap.drain(n),
+                    || cap.state(),
+                    || cap.stop(),
+                    std::thread::sleep,
+                    Instant::now,
+                    |obs| writer.write_observation(&obs),
+                );
+                let stats = cap.stats();
+                let queue_dropped = stats.queue_dropped;
+                drop(cap);
+                let packets = writer.packets();
+                let truncated = writer.truncated();
+                let finish_result = writer.finish().and_then(|buf_writer| {
+                    let file = buf_writer
+                        .into_inner()
+                        .map_err(|e| e.into_error().to_string())?;
+                    file.sync_all().map_err(|e| e.to_string())
+                });
+                let terminal = match (terminal, finish_result) {
+                    (
+                        WindowsCaptureOutcome::Complete | WindowsCaptureOutcome::Interrupted,
+                        Err(e),
+                    ) => WindowsCaptureOutcome::Failed(format!(
+                        "failed to flush capture output: {e}"
+                    )),
+                    (other, _) => other,
+                };
+                let retained_output = match &terminal {
+                    WindowsCaptureOutcome::Complete | WindowsCaptureOutcome::Interrupted => true,
+                    WindowsCaptureOutcome::Failed(_) | WindowsCaptureOutcome::StopTimeout => {
+                        packets > 0
+                    }
                 };
                 let metadata = format_windows_capture_metadata(
                     backend_tag,
-                    &args[2],
+                    interface,
                     linktype,
-                    session.packets.len(),
-                    session.quality.truncated,
+                    packets,
+                    truncated,
                     queue_dropped,
                     retention_note,
                     &terminal,
@@ -172,18 +286,15 @@ fn run_args(out: &mut impl Write, args: &[String]) -> Result<(), Box<dyn std::er
                     .map_err(|e| {
                         format!(
                             "capture saved to {}; metadata {} is incomplete: {e}",
-                            args[4],
+                            output_path.display(),
                             path.display()
                         )
                     })?;
                 match terminal {
-                    WindowsCaptureOutcome::Complete => {
+                    WindowsCaptureOutcome::Complete | WindowsCaptureOutcome::Interrupted => {
                         writeln!(
                             out,
-                            "captured={} queue_dropped={} truncated={} metadata={}",
-                            session.packets.len(),
-                            queue_dropped,
-                            session.quality.truncated,
+                            "captured={packets} queue_dropped={queue_dropped} truncated={truncated} metadata={}",
                             path.display()
                         )?;
                         return Ok(());
@@ -191,9 +302,8 @@ fn run_args(out: &mut impl Write, args: &[String]) -> Result<(), Box<dyn std::er
                     WindowsCaptureOutcome::Failed(reason) => {
                         let suffix = if retained_output {
                             format!(
-                                "partial capture ({} packets) retained at {}",
-                                session.packets.len(),
-                                args[4]
+                                "partial capture ({packets} packets) retained at {}",
+                                output_path.display()
                             )
                         } else {
                             "no packets captured".into()
@@ -207,9 +317,8 @@ fn run_args(out: &mut impl Write, args: &[String]) -> Result<(), Box<dyn std::er
                     WindowsCaptureOutcome::StopTimeout => {
                         let suffix = if retained_output {
                             format!(
-                                "partial capture ({} packets) retained at {}",
-                                session.packets.len(),
-                                args[4]
+                                "partial capture ({packets} packets) retained at {}",
+                                output_path.display()
                             )
                         } else {
                             "no packets captured".into()
@@ -227,19 +336,19 @@ fn run_args(out: &mut impl Write, args: &[String]) -> Result<(), Box<dyn std::er
                 return Err("live capture backend is only implemented for Linux and Windows".into());
             }
         }
-        "analyze" if args.len() == 3 => return analysis::analyze(out, &args[2]),
+        "analyze" if args.len() == 3 => return analysis::analyze(out, Path::new(args[2].as_ref())),
         "export-original" if args.len() == 4 => {
-            original_stream::export(&args[2], &args[3])?;
+            original_stream::export(Path::new(args[2].as_ref()), Path::new(args[3].as_ref()))?;
             writeln!(out, "exported original capture")?;
             return Ok(());
         }
         "attribution" if args.len() == 3 => {
-            let cap = Capture::open(&args[2])?;
+            let cap = Capture::open(Path::new(args[2].as_ref()))?;
             print_attribution(out, &cap)?;
         }
         "inspect" if args.len() >= 3 => {
             let (filter, _) = parse_filter_flags(&args[3..], false)?;
-            let cap = Capture::open(&args[2])?;
+            let cap = Capture::open(Path::new(args[2].as_ref()))?;
             writeln!(
                 out,
                 "format={} packets={} truncated={} dropped={:?} filtered={:?}",
@@ -258,20 +367,24 @@ fn run_args(out: &mut impl Write, args: &[String]) -> Result<(), Box<dyn std::er
             }
         }
         "query" if args.len() >= 5 => {
-            let a = number(&args[3])?;
-            let b = number(&args[4])?;
+            let a = number(arg_str(args[3].as_ref(), "start timestamp")?)?;
+            let b = number(arg_str(args[4].as_ref(), "end timestamp")?)?;
             if a > b {
                 return Err("start must be <= end".into());
             }
-            let (positional_section, flag_slice) =
-                if args.get(5).is_some_and(|arg| !arg.starts_with("--")) {
+            let (positional_section, flag_slice) = match args.get(5) {
+                Some(arg) if arg.as_ref().to_str().is_some_and(|s| s.starts_with("--")) => {
+                    (None, &args[5..])
+                }
+                Some(arg) => {
+                    let text = arg.as_ref().to_str().ok_or("invalid section")?;
                     (
-                        Some(args[5].parse::<u32>().map_err(|_| "invalid section")?),
+                        Some(text.parse::<u32>().map_err(|_| "invalid section")?),
                         &args[6..],
                     )
-                } else {
-                    (None, &args[5..])
-                };
+                }
+                None => (None, &args[5..]),
+            };
             let (filter, flag_section) = parse_filter_flags(flag_slice, true)?;
             let section = match (positional_section, flag_section) {
                 (Some(_), Some(_)) => {
@@ -282,7 +395,7 @@ fn run_args(out: &mut impl Write, args: &[String]) -> Result<(), Box<dyn std::er
                 (Some(s), None) | (None, Some(s)) => Some(s),
                 (None, None) => None,
             };
-            let cap = Capture::open(&args[2])?;
+            let cap = Capture::open(Path::new(args[2].as_ref()))?;
             let ids = select_time_range(&cap, a, b, section)?;
             for i in ids {
                 let p = &cap.packets[i];
@@ -294,35 +407,38 @@ fn run_args(out: &mut impl Write, args: &[String]) -> Result<(), Box<dyn std::er
             }
         }
         "export-range" if args.len() == 6 || args.len() == 8 => {
-            let a = number(&args[3])?;
-            let b = number(&args[4])?;
+            let a = number(arg_str(args[3].as_ref(), "start timestamp")?)?;
+            let b = number(arg_str(args[4].as_ref(), "end timestamp")?)?;
             if a > b {
                 return Err("start must be <= end".into());
             }
             let section = if args.len() == 8 {
-                if args[6] != "--section" {
+                if args[6].as_ref().to_str() != Some("--section") {
                     return Err(USAGE.into());
                 }
-                Some(args[7].parse().map_err(|_| "invalid section")?)
+                let text = args[7].as_ref().to_str().ok_or("invalid section")?;
+                Some(text.parse().map_err(|_| "invalid section")?)
             } else {
                 None
             };
-            let cap = Capture::open(&args[2])?;
-            export_range(out, &cap, a, b, section, &args[5])?;
+            let cap = Capture::open(Path::new(args[2].as_ref()))?;
+            export_range(out, &cap, a, b, section, Path::new(args[5].as_ref()))?;
         }
         _ => return Err(USAGE.into()),
     }
     Ok(())
 }
-fn parse_filter_flags(
-    args: &[String],
+fn parse_filter_flags<S: AsRef<OsStr>>(
+    args: &[S],
     allow_section: bool,
 ) -> Result<(PacketAddressFilter, Option<u32>), Box<dyn std::error::Error>> {
     let mut filter = PacketAddressFilter::default();
     let mut section = None;
     let mut i = 0;
     while i < args.len() {
-        let flag = args[i].as_str();
+        let Some(flag) = args[i].as_ref().to_str() else {
+            return Err(USAGE.into());
+        };
         let known = matches!(
             flag,
             "--mac" | "--src-mac" | "--dst-mac" | "--ip" | "--src-ip" | "--dst-ip" | "--protocol"
@@ -330,9 +446,10 @@ fn parse_filter_flags(
         if !known {
             return Err(USAGE.into());
         }
-        let value = args
+        let raw_value = args
             .get(i + 1)
             .ok_or_else(|| format!("missing value for {flag}"))?;
+        let value = arg_str(raw_value.as_ref(), flag)?;
         match flag {
             "--mac" => filter.mac = Some(PacketAddressFilter::normalize_mac(value)?),
             "--src-mac" => filter.src_mac = Some(PacketAddressFilter::normalize_mac(value)?),
@@ -383,7 +500,7 @@ fn export_range(
     start_ns: i128,
     end_ns: i128,
     section: Option<u32>,
-    destination: &str,
+    destination: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ids = select_time_range(cap, start_ns, end_ns, section)?;
     cap.export_selection(&ids, destination)?;
@@ -447,33 +564,55 @@ fn json_escape(s: &str) -> String {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum WindowsCaptureOutcome {
     Complete,
+    Interrupted,
     Failed(String),
     StopTimeout,
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn drive_windows_raw_capture(
+#[allow(clippy::too_many_arguments)]
+fn drive_windows_capture(
     duration: std::time::Duration,
     stop_timeout: std::time::Duration,
+    stop_requested: &std::sync::atomic::AtomicBool,
     mut drain: impl FnMut(usize) -> Vec<protocol_analyzer_core::Observation>,
     mut state: impl FnMut() -> protocol_analyzer_core::windows::State,
     mut stop: impl FnMut(),
     mut sleep: impl FnMut(std::time::Duration),
     mut now: impl FnMut() -> std::time::Instant,
-) -> (
-    Vec<protocol_analyzer_core::Observation>,
-    WindowsCaptureOutcome,
-) {
+    mut on_frame: impl FnMut(protocol_analyzer_core::Observation) -> Result<(), String>,
+) -> WindowsCaptureOutcome {
     use protocol_analyzer_core::windows::{Outcome, State};
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
     let end = now() + duration;
-    let mut frames = Vec::new();
     let mut ended_early = None;
+    let mut interrupted = false;
+    let mut write_error: Option<String> = None;
+
+    let mut consume = |frames: Vec<protocol_analyzer_core::Observation>,
+                       write_error: &mut Option<String>|
+     -> bool {
+        for frame in frames {
+            if let Err(err) = on_frame(frame) {
+                *write_error = Some(err);
+                return false;
+            }
+        }
+        true
+    };
+
     loop {
-        frames.extend(drain(4096));
+        if !consume(drain(4096), &mut write_error) {
+            break;
+        }
         if let State::Finished(outcome) = state() {
             ended_early = Some(outcome);
+            break;
+        }
+        if stop_requested.load(Ordering::Acquire) {
+            interrupted = true;
             break;
         }
         let current = now();
@@ -484,8 +623,21 @@ fn drive_windows_raw_capture(
         sleep(remaining.min(Duration::from_millis(25)));
     }
 
-    let outcome = if let Some(early) = ended_early {
-        frames.extend(drain(usize::MAX));
+    if let Some(err) = write_error {
+        stop();
+        let stop_deadline = now() + stop_timeout;
+        while !matches!(state(), State::Finished(_)) && now() < stop_deadline {
+            let _ = drain(4096);
+            sleep(Duration::from_millis(10));
+        }
+        return WindowsCaptureOutcome::Failed(err);
+    }
+
+    if let Some(early) = ended_early {
+        let _ = consume(drain(usize::MAX), &mut write_error);
+        if let Some(err) = write_error {
+            return WindowsCaptureOutcome::Failed(err);
+        }
         match early {
             Outcome::Failed(err) => WindowsCaptureOutcome::Failed(err.to_string()),
             Outcome::UserStopped => WindowsCaptureOutcome::Failed(
@@ -498,22 +650,38 @@ fn drive_windows_raw_capture(
         let stop_deadline = now() + stop_timeout;
         let mut final_state = state();
         while !matches!(final_state, State::Finished(_)) && now() < stop_deadline {
-            frames.extend(drain(4096));
+            if !consume(drain(4096), &mut write_error) {
+                break;
+            }
             sleep(Duration::from_millis(10));
             final_state = state();
         }
-        frames.extend(drain(usize::MAX));
+        if write_error.is_none() {
+            let _ = consume(drain(usize::MAX), &mut write_error);
+        } else {
+            while !matches!(final_state, State::Finished(_)) && now() < stop_deadline {
+                let _ = drain(4096);
+                sleep(Duration::from_millis(10));
+                final_state = state();
+            }
+        }
+        if let Some(err) = write_error {
+            return WindowsCaptureOutcome::Failed(err);
+        }
         match final_state {
             State::Finished(Outcome::UserStopped | Outcome::Completed) => {
-                WindowsCaptureOutcome::Complete
+                if interrupted {
+                    WindowsCaptureOutcome::Interrupted
+                } else {
+                    WindowsCaptureOutcome::Complete
+                }
             }
             State::Finished(Outcome::Failed(err)) => WindowsCaptureOutcome::Failed(err.to_string()),
             State::Starting | State::Running | State::Stopping => {
                 WindowsCaptureOutcome::StopTimeout
             }
         }
-    };
-    (frames, outcome)
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -522,7 +690,7 @@ fn format_windows_capture_metadata(
     backend_tag: &str,
     interface: &str,
     linktype: u32,
-    packets: usize,
+    packets: u64,
     truncated: u64,
     queue_dropped: u64,
     retention_note: Option<&str>,
@@ -531,6 +699,7 @@ fn format_windows_capture_metadata(
 ) -> String {
     let (stop_str, state_str, failure) = match outcome {
         WindowsCaptureOutcome::Complete => ("duration-complete", "complete", None),
+        WindowsCaptureOutcome::Interrupted => ("interrupted", "complete", None),
         WindowsCaptureOutcome::Failed(reason) => (
             "failed",
             if retained_output { "partial" } else { "failed" },
@@ -553,6 +722,25 @@ fn format_windows_capture_metadata(
         metadata.push_str(&format!("failure={reason:?}\n"));
     }
     metadata
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn reserve_capture_output(
+    output: &Path,
+) -> Result<(std::fs::File, std::path::PathBuf, std::fs::File), String> {
+    let output_file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)
+        .map_err(|e| format!("cannot create {}: {e}; no capture started", output.display()))?;
+    match reserve_metadata(output) {
+        Ok((meta_path, sidecar)) => Ok((output_file, meta_path, sidecar)),
+        Err(err) => {
+            drop(output_file);
+            let _ = std::fs::remove_file(output);
+            Err(err)
+        }
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows", test))]
@@ -628,7 +816,7 @@ mod tests {
             1_500_000_000,
             2_000_000_000,
             None,
-            dir.join("ambiguous.pcapng").to_str().unwrap()
+            &dir.join("ambiguous.pcapng")
         )
         .is_err());
         assert!(!dir.join("ambiguous.pcapng").exists());
@@ -639,7 +827,7 @@ mod tests {
             1_500_000_000,
             2_000_000_000,
             Some(0),
-            dir.join("selected.pcapng").to_str().unwrap(),
+            &dir.join("selected.pcapng"),
         )
         .unwrap();
         assert_eq!(
@@ -659,7 +847,7 @@ mod tests {
             1_500_000_000,
             2_000_000_000,
             Some(0),
-            existing.to_str().unwrap()
+            &existing
         )
         .is_err());
         assert_eq!(std::fs::read(existing).unwrap(), b"keep");
@@ -798,9 +986,10 @@ mod tests {
     fn windows_raw_capture_breaks_early_on_worker_failure_and_marks_partial_receipt() {
         use protocol_analyzer_core::{
             windows::{CaptureError, ErrorKind, Outcome, State},
-            Observation,
+            LivePcapngWriter, Observation,
         };
         use std::cell::Cell;
+        use std::sync::atomic::AtomicBool;
         use std::time::{Duration, Instant};
 
         let sample_obs = || Observation {
@@ -818,9 +1007,21 @@ mod tests {
         let mut sleeps = 0usize;
         let mut stop_called = false;
         let mut sent_once = false;
-        let (frames, outcome) = drive_windows_raw_capture(
+        let stop_flag = AtomicBool::new(false);
+        let mut writer = LivePcapngWriter::new(
+            Vec::new(),
+            101,
+            1_000_000_000,
+            0,
+            0,
+            Some("raw:192.168.1.10"),
+            None,
+        )
+        .unwrap();
+        let outcome = drive_windows_capture(
             Duration::from_secs(60),
             Duration::from_secs(2),
+            &stop_flag,
             |_| {
                 if !sent_once {
                     sent_once = true;
@@ -841,8 +1042,9 @@ mod tests {
                 clock.set(clock.get() + d);
             },
             || clock.get(),
+            |obs| writer.write_observation(&obs),
         );
-        assert_eq!(frames.len(), 1);
+        assert_eq!(writer.packets(), 1);
         assert_eq!(
             sleeps, 0,
             "early failure must break out of wait loop immediately"
@@ -857,8 +1059,8 @@ mod tests {
             "windows-raw-sio-rcvall",
             "raw:192.168.1.10",
             101,
-            frames.len(),
-            0,
+            writer.packets(),
+            writer.truncated(),
             0,
             None,
             &outcome,
@@ -886,14 +1088,17 @@ mod tests {
     fn windows_raw_capture_stop_timeout_marks_timeout_and_never_complete() {
         use protocol_analyzer_core::windows::{Outcome, State};
         use std::cell::Cell;
+        use std::sync::atomic::AtomicBool;
         use std::time::{Duration, Instant};
 
         // Timeout case: worker stays Stopping after stop() past stop_timeout.
         let clock = Cell::new(Instant::now());
         let stopped = Cell::new(false);
-        let (_, outcome) = drive_windows_raw_capture(
+        let stop_flag = AtomicBool::new(false);
+        let outcome = drive_windows_capture(
             Duration::from_millis(50),
             Duration::from_millis(30),
+            &stop_flag,
             |_| Vec::new(),
             || {
                 if stopped.get() {
@@ -905,6 +1110,7 @@ mod tests {
             || stopped.set(true),
             |d| clock.set(clock.get() + d),
             || clock.get(),
+            |_| Ok(()),
         );
         assert!(stopped.get());
         assert_eq!(outcome, WindowsCaptureOutcome::StopTimeout);
@@ -940,9 +1146,10 @@ mod tests {
         // Clean completion case: worker transitions to Finished(UserStopped) on stop().
         let clock = Cell::new(Instant::now());
         let stopped = Cell::new(false);
-        let (_, ok_outcome) = drive_windows_raw_capture(
+        let ok_outcome = drive_windows_capture(
             Duration::from_millis(50),
             Duration::from_millis(30),
+            &stop_flag,
             |_| Vec::new(),
             || {
                 if stopped.get() {
@@ -954,6 +1161,7 @@ mod tests {
             || stopped.set(true),
             |d| clock.set(clock.get() + d),
             || clock.get(),
+            |_| Ok(()),
         );
         assert_eq!(ok_outcome, WindowsCaptureOutcome::Complete);
         let ok_receipt = format_windows_capture_metadata(
@@ -972,6 +1180,273 @@ mod tests {
             "{ok_receipt}"
         );
         assert!(ok_receipt.contains("state=complete\n"), "{ok_receipt}");
+    }
+
+    #[test]
+    fn reserve_capture_output_fails_before_capture_when_destination_exists() {
+        let root = std::env::temp_dir().join(format!(
+            "pa-cli-reserve-out-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir(&root).unwrap();
+        let out = root.join("existing.pcapng");
+        let meta = root.join("existing.pcapng.meta.txt");
+
+        // Pre-existing destination fails immediately and does NOT leave a stale .meta.txt.
+        std::fs::write(&out, b"keep-capture").unwrap();
+        assert!(reserve_capture_output(&out).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"keep-capture");
+        assert!(!meta.exists());
+
+        // Pre-existing .meta.txt fails and does NOT leave an empty destination file behind.
+        std::fs::remove_file(&out).unwrap();
+        std::fs::write(&meta, b"keep-meta").unwrap();
+        assert!(reserve_capture_output(&out).is_err());
+        assert!(!out.exists());
+        assert_eq!(std::fs::read(&meta).unwrap(), b"keep-meta");
+
+        // Clean reservation succeeds when neither file exists.
+        std::fs::remove_file(&meta).unwrap();
+        let (file, meta_path, sidecar) = reserve_capture_output(&out).unwrap();
+        assert_eq!(meta_path, meta);
+        drop(file);
+        drop(sidecar);
+        assert!(out.exists() && meta.exists());
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn windows_streaming_capture_handles_empty_output_and_ctrl_c_cleanly() {
+        use protocol_analyzer_core::{
+            windows::{Outcome, State},
+            LivePcapngWriter, Observation,
+        };
+        use std::cell::Cell;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        // 1. 0-packet completion emits a valid empty PCAPNG.
+        let clock = Cell::new(Instant::now());
+        let stopped = Cell::new(false);
+        let stop_flag = AtomicBool::new(false);
+        let mut empty_writer = LivePcapngWriter::new(
+            Vec::new(),
+            101,
+            1_000_000_000,
+            0,
+            0,
+            Some("raw:192.168.1.10"),
+            None,
+        )
+        .unwrap();
+        let outcome = drive_windows_capture(
+            Duration::from_millis(20),
+            Duration::from_millis(30),
+            &stop_flag,
+            |_| Vec::new(),
+            || {
+                if stopped.get() {
+                    State::Finished(Outcome::UserStopped)
+                } else {
+                    State::Running
+                }
+            },
+            || stopped.set(true),
+            |d| clock.set(clock.get() + d),
+            || clock.get(),
+            |obs| empty_writer.write_observation(&obs),
+        );
+        assert_eq!(outcome, WindowsCaptureOutcome::Complete);
+        assert_eq!(empty_writer.packets(), 0);
+        let empty_cap = Capture::from_bytes(empty_writer.finish().unwrap()).unwrap();
+        assert_eq!(empty_cap.format, "pcapng");
+        assert!(empty_cap.packets.is_empty());
+
+        // 2. Ctrl-C (CAPTURE_STOP) interrupts early, stops worker, drains tail, and marks interrupted.
+        CAPTURE_STOP.store(false, Ordering::Release);
+        let clock = Cell::new(Instant::now());
+        let stopped = Cell::new(false);
+        let mut polls = 0usize;
+        let mut writer = LivePcapngWriter::new(
+            Vec::new(),
+            101,
+            1_000_000_000,
+            0,
+            0,
+            Some("raw:192.168.1.10"),
+            None,
+        )
+        .unwrap();
+        let make_obs = |ts: u64| Observation {
+            timestamp_ticks: Some(ts),
+            ticks_per_second: Some(1_000_000_000),
+            timestamp_offset_seconds: Some(0),
+            interface_id: 0,
+            section: 0,
+            linktype: 101,
+            original_len: 20,
+            data: vec![0x45; 20],
+        };
+        let interrupted = drive_windows_capture(
+            Duration::from_secs(3600),
+            Duration::from_secs(2),
+            &CAPTURE_STOP,
+            |_| {
+                polls += 1;
+                if polls == 1 {
+                    CAPTURE_STOP.store(true, Ordering::Release);
+                    vec![make_obs(1_000_000_000)]
+                } else if polls == 2 {
+                    vec![make_obs(2_000_000_000)]
+                } else {
+                    Vec::new()
+                }
+            },
+            || {
+                if stopped.get() {
+                    State::Finished(Outcome::UserStopped)
+                } else {
+                    State::Running
+                }
+            },
+            || stopped.set(true),
+            |d| clock.set(clock.get() + d),
+            || clock.get(),
+            |obs| writer.write_observation(&obs),
+        );
+        CAPTURE_STOP.store(false, Ordering::Release);
+        assert!(stopped.get());
+        assert_eq!(interrupted, WindowsCaptureOutcome::Interrupted);
+        assert_eq!(writer.packets(), 2);
+        let meta = format_windows_capture_metadata(
+            "windows-raw-sio-rcvall",
+            "raw:192.168.1.10",
+            101,
+            writer.packets(),
+            writer.truncated(),
+            0,
+            None,
+            &interrupted,
+            true,
+        );
+        assert!(meta.contains("stop=interrupted\n"), "{meta}");
+        assert!(meta.contains("state=complete\n"), "{meta}");
+        let cap = Capture::from_bytes(writer.finish().unwrap()).unwrap();
+        assert_eq!(cap.packets.len(), 2);
+    }
+
+    #[test]
+    fn non_utf8_arguments_do_not_panic_and_non_utf8_paths_work() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let root = std::env::temp_dir().join(format!(
+                "pa-cli-nonutf8-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir(&root).unwrap();
+            let input = root.join(OsStr::from_bytes(b"cap-\xff.pcap"));
+            let exported = root.join(OsStr::from_bytes(b"out-\xfe.pcap"));
+
+            // Non-UTF-8 paths must never panic even when the filesystem rejects creating them (e.g. macOS APFS).
+            match std::fs::write(&input, include_bytes!("../../../fixtures/demo_traffic.pcap")) {
+                Ok(()) => {
+                    let mut out = Vec::new();
+                    run_args(
+                        &mut out,
+                        &[
+                            OsString::from("pakt-cli"),
+                            OsString::from("inspect"),
+                            input.as_os_str().to_os_string(),
+                        ],
+                    )
+                    .unwrap();
+                    assert!(String::from_utf8(out).unwrap().starts_with("format=pcap "));
+
+                    let mut analyze_out = Vec::new();
+                    run_args(
+                        &mut analyze_out,
+                        &[
+                            OsString::from("pakt-cli"),
+                            OsString::from("analyze"),
+                            input.as_os_str().to_os_string(),
+                        ],
+                    )
+                    .unwrap();
+                    assert!(String::from_utf8(analyze_out)
+                        .unwrap()
+                        .contains("\"type\":\"summary\""));
+
+                    let mut export_out = Vec::new();
+                    run_args(
+                        &mut export_out,
+                        &[
+                            OsString::from("pakt-cli"),
+                            OsString::from("export-original"),
+                            input.as_os_str().to_os_string(),
+                            exported.as_os_str().to_os_string(),
+                        ],
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        std::fs::read(&exported).unwrap(),
+                        std::fs::read(&input).unwrap()
+                    );
+                }
+                Err(err) if cfg!(not(target_os = "linux")) => {
+                    let _ = err;
+                    assert!(run_args(
+                        &mut Vec::new(),
+                        &[
+                            OsString::from("pakt-cli"),
+                            OsString::from("inspect"),
+                            input.as_os_str().to_os_string(),
+                        ],
+                    )
+                    .is_err());
+                }
+                Err(err) => panic!("failed to create non-UTF-8 fixture on Linux: {err}"),
+            }
+
+            // Non-UTF-8 subcommand or flag value returns a clean error instead of panicking.
+            let bad = OsStr::from_bytes(b"bad-\xff").to_os_string();
+            assert!(run_args(&mut Vec::new(), &[OsString::from("pakt-cli"), bad.clone()]).is_err());
+            let err = run_args(
+                &mut Vec::new(),
+                &[
+                    OsString::from("pakt-cli"),
+                    OsString::from("inspect"),
+                    input.as_os_str().to_os_string(),
+                    OsString::from("--protocol"),
+                    bad,
+                ],
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("invalid UTF-8"), "{err}");
+
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            let bad = OsString::from_wide(&[0xD800]);
+            assert!(run_args(&mut Vec::new(), &[OsString::from("pakt-cli"), bad.clone()]).is_err());
+            let err = run_args(
+                &mut Vec::new(),
+                &[
+                    OsString::from("pakt-cli"),
+                    OsString::from("inspect"),
+                    OsString::from("nonexistent.pcap"),
+                    OsString::from("--protocol"),
+                    bad,
+                ],
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("invalid UTF-8"), "{err}");
+        }
     }
 
     #[test]

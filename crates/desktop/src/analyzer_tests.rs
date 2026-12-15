@@ -1063,18 +1063,14 @@ fn compact_protocol_legend_stays_inside_pane_and_track_matches_main_chart() {
     let mut render = || {
         ctx.run(
             egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(780.0, 560.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 560.0))),
                 ..Default::default()
             },
             |ctx| {
                 let pane = egui::Frame::new().inner_margin(egui::Margin::same(12));
-                egui::SidePanel::right("compact-legend-results")
-                    .exact_width(780.0 * 0.382)
-                    .resizable(false)
-                    .frame(pane)
-                    .show(ctx, |_| {});
                 egui::CentralPanel::default().frame(pane).show(ctx, |ui| {
                     pane_right = ui.max_rect().right();
+                    app.timeline_toolbar(ui);
                     app.timeline(ui, false);
                     app.timeline_tracks(ui);
                 });
@@ -3757,7 +3753,7 @@ fn narrow_workspace_creates_named_track_through_the_grouped_editor() {
                 .collect(),
         )
     };
-    let editor = click(&mut app, &start, "＋ 新建", None);
+    let editor = click(&mut app, &start, "＋ 新建轨道", None);
     let named = click(
         &mut app,
         &editor,
@@ -7578,7 +7574,7 @@ fn left_track_new_button_opens_shared_editor_in_narrow_workspace() {
                 .collect(),
         )
     };
-    let editor = click(&mut app, &initial, "＋ 新建", None);
+    let editor = click(&mut app, &initial, "＋ 新建轨道", None);
     let named = click(
         &mut app,
         &editor,
@@ -9518,15 +9514,16 @@ fn workbench_control_rows_use_aligned_type_at_compact_and_wide_sizes() {
         let (replay, replay_size) = label("回放");
         let (packets, packets_size) = label("拓扑");
         let (tracks, tracks_size) = label("轨道管理");
-        let (create, create_size) = label("＋ 新建");
+        let (create, create_size) = label("＋ 新建轨道");
         for (name, size) in [
             ("zoom out", minus_size),
             ("zoom in", plus_size),
             ("replay", replay_size),
-            ("manage", tracks_size),
-            ("create", create_size),
         ] {
             assert_eq!(size, theme::CONTROL_TEXT_SIZE, "{name} at {width} pt");
+        }
+        for (name, size) in [("manage", tracks_size), ("create", create_size)] {
+            assert_eq!(size, theme::CAPTION_TEXT_SIZE, "{name} at {width} pt");
         }
         assert!(record.left() > file.right() && settings.left() > record.right());
         for (first, second) in [
@@ -9563,16 +9560,16 @@ fn workbench_control_rows_use_aligned_type_at_compact_and_wide_sizes() {
         };
         let inactive_fill = ctx.style().visuals.widgets.inactive.weak_bg_fill;
         let inactive = [inactive_fill, theme::PANEL, theme::SELECTION];
-        for (name, text, peer) in [("＋ 新建", create, tracks)] {
+        for (name, text, peer) in [("＋ 新建轨道", create, tracks)] {
             let frame = control_frame(&output, text, &[inactive_fill, theme::PANEL]);
             let peer_frame = control_frame(&output, peer, &inactive);
             assert!(
-                frame.height() >= theme::CONTROL_HEIGHT - 0.5,
+                frame.height() >= theme::COMPACT_HEIGHT - 0.5,
                 "{name} {frame:?}"
             );
             assert!((frame.height() - peer_frame.height()).abs() <= 0.5);
             assert!((frame.center().y - peer_frame.center().y).abs() <= 0.5);
-            assert!(frame.width() - text.width() >= 15.0);
+            assert!(frame.width() - text.width() >= 11.0);
             eprintln!("{width} pt {name}: {frame:?}; peer: {peer_frame:?}");
 
             // This point is inside the full button but outside the old thin hit area.
@@ -12615,7 +12612,7 @@ fn embedded_inspector_spans_full_bottom_width_with_side_by_side_tree_and_hex() {
             .unwrap_or_else(|| panic!("missing visible text {needle:?}"))
     };
 
-    // 1. Wide window (>= 1200pt): embedded Inspector docks below navigation on the right
+    // 1. Wide / standard window (>= 960pt): embedded Inspector docks below navigation on the right
     //    with raw bytes collapsed into the bottom pull-up bar by default.
     let wide_size = Vec2::new(1280.0, 800.0);
     let _ = run(&mut app, wide_size);
@@ -12652,9 +12649,9 @@ fn embedded_inspector_spans_full_bottom_width_with_side_by_side_tree_and_hex() {
         "Hex dump must stay collapsed by default"
     );
 
-    // 2. Standard / compact window (< 1200pt): embedded Inspector docks as a generous full-width
+    // 2. Compact window (< 960pt): embedded Inspector docks as a generous full-width
     //    bottom TopBottomPanel, still keeping raw bytes collapsed at the bottom.
-    let compact_size = Vec2::new(960.0, 640.0);
+    let compact_size = Vec2::new(920.0, 640.0);
     let _ = run(&mut app, compact_size);
     let compact = run(&mut app, compact_size);
     let compact_header = compact
@@ -12673,9 +12670,9 @@ fn embedded_inspector_spans_full_bottom_width_with_side_by_side_tree_and_hex() {
     );
     let compact_close = find_text(&compact, "关闭");
     assert!(
-        compact_close.right() > 860.0
+        compact_close.right() > 820.0
             && (compact_close.center().y - compact_header.center().y).abs() < 6.0,
-        "bottom embedded inspector header must span full 960pt window width: close={compact_close:?}"
+        "bottom embedded inspector header must span full 920pt window width: close={compact_close:?}"
     );
     let compact_expand_hint = find_text(&compact, "点击展开");
     assert!(
@@ -14299,7 +14296,7 @@ fn timeline_navigation_coalesces_packet_results_until_the_last_gesture_settles()
 #[test]
 fn embedded_splitter_is_keyboard_adjustable_and_resets_on_both_axes() {
     for (width, id, grow) in [
-        (960.0, "embedded-packet-details", egui::Key::ArrowUp),
+        (920.0, "embedded-packet-details", egui::Key::ArrowUp),
         (1280.0, "embedded-packet-details-side", egui::Key::ArrowLeft),
     ] {
         let ctx = timeline_test_context();
@@ -14329,7 +14326,7 @@ fn embedded_splitter_is_keyboard_adjustable_and_resets_on_both_axes() {
         };
         let none = egui::Modifiers::NONE;
         let extent = |rect: Rect| {
-            if width < 1200.0 {
+            if width < 960.0 {
                 rect.height()
             } else {
                 rect.width()
@@ -14353,7 +14350,7 @@ fn embedded_splitter_is_keyboard_adjustable_and_resets_on_both_axes() {
 
 #[test]
 fn embedded_inspector_animates_both_docks_and_retains_snapshot_through_close() {
-    for width in [960.0, 1280.0] {
+    for width in [920.0, 1280.0] {
         let ctx = egui::Context::default();
         theme::install_numeric_font(&ctx);
         let mut app = test_app();
@@ -14382,7 +14379,7 @@ fn embedded_inspector_animates_both_docks_and_retains_snapshot_through_close() {
             });
             (
                 rect.map(|rect| {
-                    if width >= 1200.0 {
+                    if width >= 960.0 {
                         rect.width()
                     } else {
                         rect.height()
@@ -18743,15 +18740,24 @@ fn build_131_unified_workbench_eliminates_duplicate_actions_and_idle_bars() {
     // 1. Idle Topology: zero redundant bars, zero duplicate/selection actions, zero standalone protocol strip.
     let _ = render(&mut app, vec![]);
     let idle = render(&mut app, vec![]);
-    for absent in ["清除选中", "清空", "钉选监控", "排除所选", "查看报文 →", "定位代表帧", "全部"] {
+    for absent in [
+        "清除选中",
+        "清空",
+        "钉选监控",
+        "排除所选",
+        "查看报文 →",
+        "定位代表帧",
+        "全部",
+        "对比",
+    ] {
         assert_eq!(
             count_label(&idle, absent),
             0,
             "idle topology must not paint '{absent}'"
         );
     }
-    // Single unified main bar has view segments, compact mode segments, and compact right tools.
-    for present in ["拓扑", "报文", "连接与诊断", "应用", "IP", "端口", "视图", "对比", "筛选"] {
+    // Single unified main bar has view segments and compact right tools (mode & compare live inside `视图 · 应用`).
+    for present in ["拓扑", "报文", "连接与诊断", "视图 · 应用", "筛选"] {
         assert_eq!(
             count_label(&idle, present),
             1,
@@ -19302,5 +19308,422 @@ fn stale_storage_inspection_with_mismatched_parent_is_ignored() {
     assert!(
         app.storage_status.is_none(),
         "inspection result for cleared/mismatched parent must be discarded"
+    );
+}
+
+#[test]
+fn pending_zoom_factor_applies_at_frame_start_and_side_dock_holds_through_130_percent_scale() {
+    let ctx = timeline_test_context();
+    ctx.style_mut(|style| style.animation_time = 0.0);
+    let mut app = test_app();
+    app.initial_placement_pending = false;
+    app.inspector_embedded = true;
+    app.activate_frame(0);
+    app.refresh_detail_snapshot();
+    let mut frame = eframe::Frame::_new_kittest();
+
+    ctx.set_zoom_factor(1.3);
+    assert!((ctx.zoom_factor() - 1.0).abs() < 0.0001);
+    // 1280×820 at 130% scale is ~984.6×630.8 logical points: stays >= 960pt side-docked.
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(984.0, 630.0))),
+            ..Default::default()
+        },
+        |ctx| eframe::App::update(&mut app, ctx, &mut frame),
+    );
+    assert!((ctx.zoom_factor() - 1.3).abs() < 0.0001);
+
+    let mut side_rect = None;
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(984.0, 630.0))),
+            ..Default::default()
+        },
+        |ctx| side_rect = app.show_embedded_inspector(ctx),
+    );
+    let side_rect = side_rect.expect("side-docked embedded inspector at 984pt");
+    assert!(
+        side_rect.left() > 500.0 && side_rect.height() > 600.0,
+        "984pt width must remain side-docked on the right: {side_rect:?}"
+    );
+
+    // Very short compact window (< 960pt) caps bottom-dock height so CentralPanel retains >= 168pt.
+    let mut short_rect = None;
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(820.0, 240.0))),
+            ..Default::default()
+        },
+        |ctx| short_rect = app.show_embedded_inspector(ctx),
+    );
+    let short_rect = short_rect.expect("bottom-docked embedded inspector on compact short window");
+    assert!(
+        short_rect.height() <= 72.0,
+        "bottom-dock max on 240pt height must clamp to 72pt instead of crushing CentralPanel: {short_rect:?}"
+    );
+}
+
+#[test]
+fn all_packets_mode_exits_on_filter_actions_and_legacy_auto_names_match_en_and_zh() {
+    let ctx = timeline_test_context();
+    let mut app = test_app();
+    app.switch_to_packets(&ctx);
+
+    let set_all_packets = |app: &Analyzer, ctx: &egui::Context| {
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::new(("show-all-packets", app.session_generation)),
+                true,
+            );
+        });
+        assert!(app.show_all_packets(ctx));
+    };
+
+    // 1. InspectorUiAction::FilterCondition exits All Packets mode.
+    set_all_packets(&app, &ctx);
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Vec<inspector_ui::InspectorUiAction>>(egui::Id::new(
+            "inspector-ui-actions-queue",
+        ))
+        .push(inspector_ui::InspectorUiAction::FilterCondition(
+            FilterCondition {
+                relation: FilterRelation::Is,
+                predicate: FilterPredicate::Protocol("UDP".into()),
+            },
+        ));
+    });
+    app.drain_inspector_actions(&ctx);
+    assert!(!app.show_all_packets(&ctx));
+    assert!(!app.packet_filters.is_empty());
+
+    // 2. Command::SwitchToFilter exits All Packets mode and opens filter panel.
+    app.filter_panel_open = false;
+    set_all_packets(&app, &ctx);
+    app.execute_palette_command(&ctx, command_palette::Command::SwitchToFilter);
+    assert!(!app.show_all_packets(&ctx));
+    assert!(app.filter_panel_open);
+
+    // 3. Command::ToggleFilterPanel while filter_panel_open was suspended in All Packets mode
+    //    exits All Packets mode and keeps filter_panel_open = true.
+    set_all_packets(&app, &ctx);
+    app.execute_palette_command(&ctx, command_palette::Command::ToggleFilterPanel);
+    assert!(!app.show_all_packets(&ctx));
+    assert!(app.filter_panel_open);
+
+    // 4. Command::ClearAllFilters exits All Packets mode and clears filters.
+    set_all_packets(&app, &ctx);
+    app.execute_palette_command(&ctx, command_palette::Command::ClearAllFilters);
+    assert!(!app.show_all_packets(&ctx));
+    assert!(app.packet_filters.is_empty());
+
+    // 5. Legacy/default auto-track names recognize both English and Chinese forms.
+    let tcp = PacketFilterSet::new(
+        FilterMode::All,
+        vec![FilterCondition {
+            relation: FilterRelation::Is,
+            predicate: FilterPredicate::Protocol("TCP".into()),
+        }],
+    )
+    .unwrap();
+    for auto_name in [
+        "协议 等于 TCP",
+        "Protocol is TCP",
+        "源地址 等于 10.0.0.1",
+        "Source Addr is 10.0.0.1",
+        "目的地址 等于 10.0.0.2",
+        "Dest Addr is 10.0.0.2",
+        "任一端口 等于 443",
+        "Any Port is 443",
+        "未筛选轨道",
+        "Unfiltered Track",
+    ] {
+        assert!(
+            is_legacy_auto_name(auto_name, &tcp),
+            "expected {auto_name:?} to be recognized as auto track name"
+        );
+    }
+    assert!(!is_legacy_auto_name("Core Production Lane", &tcp));
+}
+
+#[test]
+fn upper_timeline_bar_uses_ink_title_unified_legend_and_tier2_track_partitioning() {
+    let ctx = timeline_test_context();
+    presentation::change(&ctx, |s| s.language = crate::i18n::Language::ZhCn);
+    let mut app = test_app();
+    app.initial_placement_pending = false;
+    app.timeline_tracks_expanded = true;
+    app.load(source::sample(), "sample".into());
+    let track_id = app.add_custom_track("ICMP 跟踪".into(), PacketFilterSet::default());
+    app.set_scope(TrackScope::Custom(track_id));
+
+    let mut frame = eframe::Frame::_new_kittest();
+    let render = |app: &mut Analyzer, frame: &mut eframe::Frame| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 760.0))),
+                ..Default::default()
+            },
+            |ctx| eframe::App::update(app, ctx, frame),
+        )
+    };
+    let _ = render(&mut app, &mut frame);
+    let out = render(&mut app, &mut frame);
+
+    // 1. "时间轴" must render in INK (never link-blue ACCENT_STRONG).
+    let timeline_title = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "时间轴" => {
+                Some((t.galley.job.sections[0].format.color, t.pos))
+            }
+            _ => None,
+        })
+        .expect("timeline title");
+    assert_eq!(
+        timeline_title.0,
+        theme::INK,
+        "Timeline heading must use theme::INK, not blue ACCENT_STRONG"
+    );
+
+    // 2. Unified protocol legend sits once on the timeline primary bar (same row as 时间轴),
+    //    NOT duplicated onto the Tier-2 multi-track sub-bar (`source::sample()` contains UDP frames).
+    let udp_labels: Vec<_> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "UDP" => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        udp_labels
+            .iter()
+            .any(|r| (r.center().y - timeline_title.1.y).abs() < 16.0),
+        "UDP legend should appear on the primary timeline bar; title={timeline_title:?} udp={udp_labels:?}"
+    );
+    assert!(
+        !udp_labels
+            .iter()
+            .any(|r| (r.center().y - visible_text(&out, |t| t == "对比轨道").unwrap().center().y).abs() < 12.0),
+        "protocol legend must not be duplicated on the multi-track sub-bar"
+    );
+
+    // 3. Multi-track sub-bar renders left ("对比轨道", "聚焦轨道: ICMP 跟踪", single "返回总体")
+    //    and right ("显示空轨", "＋ 新建轨道", "轨道管理") on the same Tier-2 row.
+    let tracks_heading = visible_text(&out, |t| t == "对比轨道").expect("tracks heading");
+    let idle_toggle = visible_text(&out, |t| t == "显示空轨").expect("idle toggle");
+    let new_track = visible_text(&out, |t| t == "＋ 新建轨道").expect("new track button");
+    let manage = visible_text(&out, |t| t == "轨道管理").expect("manage tracks button");
+    assert!((tracks_heading.center().y - manage.center().y).abs() <= 2.0);
+    assert!(tracks_heading.right() < idle_toggle.left());
+    assert!(idle_toggle.right() < new_track.left());
+    assert!(new_track.right() < manage.left());
+
+    let back_to_all_count = out
+        .shapes
+        .iter()
+        .filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "返回总体"))
+        .count();
+    assert_eq!(
+        back_to_all_count, 1,
+        "focused track must show exactly one 返回总体 pill (no duplicate button)"
+    );
+}
+
+#[test]
+fn split_bookmark_button_supports_left_mark_chevron_popup_and_right_click() {
+    let ctx = timeline_test_context();
+    presentation::change(&ctx, |s| s.language = crate::i18n::Language::ZhCn);
+    let mut app = test_app();
+    app.initial_placement_pending = false;
+    app.load(source::sample(), String::new());
+    app.markers_ns.clear();
+    assert!(app.can_add_bookmark());
+
+    let render = |app: &mut Analyzer, events: Vec<egui::Event>| {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(640.0, 420.0))),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        theme::control_row(ui);
+                        app.bookmarks_menu(ui);
+                    });
+                });
+            },
+        )
+    };
+
+    let initial = render(&mut app, vec![]);
+    let label_rect = visible_text(&initial, |t| t == "标记").expect("bookmark label");
+    // 1. Left-clicking the main body immediately adds a bookmark.
+    render(
+        &mut app,
+        timeline_pointer(label_rect.center(), egui::PointerButton::Primary, true),
+    );
+    render(
+        &mut app,
+        timeline_pointer(label_rect.center(), egui::PointerButton::Primary, false),
+    );
+    assert_eq!(app.markers_ns.len(), 1);
+    assert!(!ctx.memory(|m| m.any_popup_open()));
+
+    // 2. Left-clicking the trailing chevron segment opens the bookmark management popup.
+    let updated = render(&mut app, vec![]);
+    let updated_label = visible_text(&updated, |t| t == "标记 (1)").expect("updated bookmark label");
+    let chevron_pos = Pos2::new(updated_label.right() + 18.0, updated_label.center().y);
+    render(
+        &mut app,
+        timeline_pointer(chevron_pos, egui::PointerButton::Primary, true),
+    );
+    render(
+        &mut app,
+        timeline_pointer(chevron_pos, egui::PointerButton::Primary, false),
+    );
+    let popup = render(&mut app, vec![]);
+    assert!(
+        ctx.memory(|m| m.any_popup_open()),
+        "clicking split chevron must open bookmark list popup"
+    );
+    assert!(
+        visible_text(&popup, |t| t == "清空").is_some(),
+        "split popup must show bookmark management controls"
+    );
+}
+
+#[test]
+fn live_streaming_ruler_omits_half_clipped_edge_timestamps() {
+    let ctx = timeline_test_context();
+    presentation::change(&ctx, |s| s.language = crate::i18n::Language::ZhCn);
+    let mut app = test_app();
+    app.initial_placement_pending = false;
+    let raw = source::sample().raw(0).unwrap();
+    let mut live = Session::new_live(
+        protocol_analyzer_core::SourceMetadata {
+            backend: "live-test".into(),
+            interface: Some("en0".into()),
+            clock: None,
+        },
+    )
+    .unwrap();
+    // 30s live capture starting at a clean wall-clock epoch so a tick lands right near left edge.
+    let origin_secs = 1_700_000_000_i64;
+    live.append_live(vec![
+        protocol_analyzer_core::Observation {
+            timestamp_ticks: Some(0),
+            ticks_per_second: Some(1_000),
+            timestamp_offset_seconds: Some(origin_secs),
+            interface_id: 0,
+            section: 0,
+            linktype: 1,
+            original_len: raw.len() as u32,
+            data: raw.clone(),
+        },
+        protocol_analyzer_core::Observation {
+            timestamp_ticks: Some(30_000),
+            ticks_per_second: Some(1_000),
+            timestamp_offset_seconds: Some(origin_secs),
+            interface_id: 0,
+            section: 0,
+            linktype: 1,
+            original_len: raw.len() as u32,
+            data: raw,
+        },
+    ])
+    .unwrap();
+    app.load(live, String::new());
+    app.remote_appending = true;
+    app.follow_live = true;
+    // Choose a view whose left edge lands 0.2s before a 5s boundary so x - half < rect.left().
+    app.view = (4.8, 34.8);
+
+    let out = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(900.0, 220.0))),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                app.timeline(ui, false);
+            });
+        },
+    );
+    let chart_rect = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Rect(r) if r.stroke.color == theme::HAIRLINE && r.rect.width() > 300.0 => {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("detail chart rect");
+    for s in &out.shapes {
+        if let egui::Shape::Text(t) = &s.shape {
+            let txt = t.galley.text();
+            if txt.contains(':') && txt.len() >= 8 {
+                let bounds = t.galley.rect.translate(t.pos.to_vec2());
+                assert!(
+                    bounds.left() >= chart_rect.left() - 0.5
+                        && bounds.right() <= chart_rect.right() + 0.5,
+                    "live ruler tick {txt:?} at {bounds:?} must not bleed across chart bounds {chart_rect:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn paged_recorded_name_track_aligns_without_phantom_expander_indent() {
+    let ctx = timeline_test_context();
+    let mut g1 = timeline_ui::TimelineProtocolGeometry::default();
+    let mut g2 = timeline_ui::TimelineProtocolGeometry::default();
+    let out = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(720.0, 140.0))),
+            ..Default::default()
+        },
+        |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = timeline_ui::draw_paged_traffic_row(
+                    ui,
+                    "A 端 ff02::1",
+                    None,
+                    (0.0, 30.0),
+                    None,
+                    false,
+                    TrackScope::Custom(1),
+                    ChartStyle::Smooth,
+                    timeline_ui::LaneOverlays::default(),
+                    &mut g1,
+                );
+                let _ = timeline_ui::draw_paged_traffic_row(
+                    ui,
+                    "verge-mihomo",
+                    None,
+                    (0.0, 30.0),
+                    None,
+                    false,
+                    TrackScope::RecordedName(2, "verge-mihomo".into()),
+                    ChartStyle::Smooth,
+                    timeline_ui::LaneOverlays::default(),
+                    &mut g2,
+                );
+            });
+        },
+    );
+    let custom_r = visible_text(&out, |t| t == "A 端 ff02::1").expect("custom track label");
+    let app_r = visible_text(&out, |t| t == "verge-mihomo").expect("recorded-name track label");
+    assert!(
+        (custom_r.left() - app_r.left()).abs() <= 6.0,
+        "paged RecordedName label must not have a phantom 20pt indent: custom={custom_r:?} app={app_r:?}"
     );
 }

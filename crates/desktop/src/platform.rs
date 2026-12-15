@@ -137,7 +137,7 @@ const WINDOWS_CJK_FONT_CANDIDATES: &[(&str, u32)] = &[
     ("simsun.ttc", 0),
 ];
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn extract_largest_ico_png(ico: &[u8]) -> Option<&[u8]> {
     if ico.len() < 6 {
         return None;
@@ -175,10 +175,11 @@ fn extract_largest_ico_png(ico: &[u8]) -> Option<&[u8]> {
     best.map(|(_, bytes)| bytes)
 }
 
-/// Decode the highest-resolution PNG entry from the embedded Windows `.ico`
-/// asset so eframe/winit set the matching title bar, taskbar, and Alt+Tab icon.
-#[cfg(any(windows, test))]
-#[cfg_attr(windows, allow(dead_code))]
+/// Decode the highest-resolution PNG entry from the embedded `.ico` asset so
+/// eframe/winit set the matching title bar, taskbar, and switcher icon on
+/// Windows and Linux.
+#[cfg(any(windows, target_os = "linux", test))]
+#[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
 pub fn window_icon() -> Option<egui::IconData> {
     const ICO: &[u8] = include_bytes!("../assets/ProtocolAnalyzer.ico");
     let png = extract_largest_ico_png(ICO)?;
@@ -614,10 +615,21 @@ struct WindowsRun {
     ethernet:bool,
 }
 
-#[cfg(any(target_os="windows",test))]
-fn windows_observation_note(stats:protocol_analyzer_core::windows::Stats) ->Option<String>{
-    (stats.stream_missed!=0||stats.rejected!=0).then(||format!(
-        "实时流报告遗漏 {} 帧，另有 {} 条记录无法按以太网解读",stats.stream_missed,stats.rejected))
+#[cfg(any(target_os = "windows", test))]
+fn windows_observation_note(stats: protocol_analyzer_core::windows::Stats) -> Option<String> {
+    (stats.stream_missed != 0 || stats.rejected != 0).then(|| {
+        if crate::theme::thread_language().is_en() {
+            format!(
+                "Live stream reported {} missed frames and {} undecodable Ethernet records",
+                stats.stream_missed, stats.rejected
+            )
+        } else {
+            format!(
+                "实时流报告遗漏 {} 帧，另有 {} 条记录无法按以太网解读",
+                stats.stream_missed, stats.rejected
+            )
+        }
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -864,7 +876,12 @@ impl CaptureController {
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
-            Err("此平台暂不支持实时采集".into())
+            Err(crate::i18n::t(
+                crate::theme::thread_language(),
+                "Live capture is not supported on this platform",
+                "此平台暂不支持实时采集",
+            )
+            .into())
         }
     }
     /// Poll background interface discovery (e.g. Windows `pktmon` enumeration)
@@ -900,11 +917,14 @@ impl CaptureController {
         false
     }
     pub fn start(&mut self, authorized: bool) -> Result<String, String> {
+        let lang = crate::theme::thread_language();
         #[cfg(target_os = "macos")]
         {
             use protocol_analyzer_core::macos::{ErrorKind, MacCapture};
             if self.capabilities().active {
-                return Err("采集正在进行".into());
+                return Err(
+                    crate::i18n::t(lang, "Capture is already running", "采集正在进行").into(),
+                );
             }
             if !authorized {
                 self.permission_denied = false;
@@ -923,17 +943,27 @@ impl CaptureController {
                         stopping: false,
                     });
                     Ok(if authorized {
-                        "正在等待系统认证，可取消"
+                        crate::i18n::t(
+                            lang,
+                            "Waiting for system authorization (cancellable)",
+                            "正在等待系统认证，可取消",
+                        )
                     } else {
-                        "正在启动采集"
+                        crate::i18n::t(lang, "Starting capture", "正在启动采集")
                     }
                     .into())
                 }
                 Err(e) => {
                     self.permission_denied = authorized || e.kind == ErrorKind::PermissionDenied;
-                    Err(format!(
-                        "无法启动采集：{e}。可打开 PCAP 文件；不会自动申请管理员权限。"
-                    ))
+                    Err(if lang.is_en() {
+                        format!(
+                            "Unable to start capture: {e}. You can open a PCAP file; administrator privileges are not requested automatically."
+                        )
+                    } else {
+                        format!(
+                            "无法启动采集：{e}。可打开 PCAP 文件；不会自动申请管理员权限。"
+                        )
+                    })
                 }
             }
         }
@@ -942,7 +972,9 @@ impl CaptureController {
             let _ = authorized;
             use protocol_analyzer_core::linux::{ErrorKind, LinuxCapture};
             if self.capabilities().active {
-                return Err("采集正在进行".into());
+                return Err(
+                    crate::i18n::t(lang, "Capture is already running", "采集正在进行").into(),
+                );
             }
             self.permission_denied = false;
             match LinuxCapture::start_with_process_attribution(
@@ -956,11 +988,20 @@ impl CaptureController {
                         count: 0,
                         stopping: false,
                     });
-                    Ok("正在采集（Linux AF_PACKET）".into())
+                    Ok(crate::i18n::t(
+                        lang,
+                        "Capturing (Linux AF_PACKET)",
+                        "正在采集（Linux AF_PACKET）",
+                    )
+                    .into())
                 }
                 Err(e) => {
                     self.permission_denied = e.kind == ErrorKind::PermissionDenied;
-                    Err(format!("无法启动采集：{e}"))
+                    Err(if lang.is_en() {
+                        format!("Unable to start capture: {e}")
+                    } else {
+                        format!("无法启动采集：{e}")
+                    })
                 }
             }
         }
@@ -974,23 +1015,45 @@ impl CaptureController {
                 ErrorKind, WindowsLiveCapture,
             };
             if self.capabilities().active {
-                return Err("采集正在进行".into());
+                return Err(
+                    crate::i18n::t(lang, "Capture is already running", "采集正在进行").into(),
+                );
             }
             self.permission_denied = false;
             let raw_id = extract_interface_id(&self.interface);
             let parsed = parse_windows_interface_id(raw_id)?;
-            let ethernet=matches!(parsed,WindowsInterfaceId::Pktmon(_));
-            let capture=WindowsLiveCapture::start_interface(parsed,&self.filter,self.process_capture).map_err(|e|{
-                self.permission_denied=e.kind==ErrorKind::PermissionDenied;
+            let ethernet = matches!(parsed, WindowsInterfaceId::Pktmon(_));
+            let capture = WindowsLiveCapture::start_interface(
+                parsed,
+                &self.filter,
+                self.process_capture,
+            )
+            .map_err(|e| {
+                self.permission_denied = e.kind == ErrorKind::PermissionDenied;
                 e.to_string()
             })?;
-            self.windows_run=Some(WindowsRun{capture,count:0,stopping:false,ethernet});
-            Ok(if ethernet {"正在打开以太网实时流"}else{"正在采集 IPv4 报文"}.to_owned())
+            self.windows_run = Some(WindowsRun {
+                capture,
+                count: 0,
+                stopping: false,
+                ethernet,
+            });
+            Ok(if ethernet {
+                crate::i18n::t(lang, "Opening Ethernet live stream", "正在打开以太网实时流")
+            } else {
+                crate::i18n::t(lang, "Capturing IPv4 packets", "正在采集 IPv4 报文")
+            }
+            .to_owned())
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         {
             let _ = authorized;
-            Err("此平台暂不支持实时采集".into())
+            Err(crate::i18n::t(
+                lang,
+                "Live capture is not supported on this platform",
+                "此平台暂不支持实时采集",
+            )
+            .into())
         }
     }
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1001,33 +1064,64 @@ impl CaptureController {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            Err("此平台暂不支持按进程采集".into())
+            Err(crate::i18n::t(
+                crate::theme::thread_language(),
+                "Per-process capture is not supported on this platform",
+                "此平台暂不支持按进程采集",
+            )
+            .into())
         }
     }
     #[cfg(target_os = "macos")]
     pub(super) fn start_pktap_temporary(&mut self, bounded: bool) -> Result<String, String> {
+        let lang = crate::theme::thread_language();
         if self.capabilities().active {
-            return Err("采集正在进行".into());
+            return Err(crate::i18n::t(lang, "Capture is already running", "采集正在进行").into());
         }
-        if bounded {if let Some(client)=self.companion.as_mut(){return client.start(self.interface.clone(),self.filter.clone())}}
+        if bounded {
+            if let Some(client) = self.companion.as_mut() {
+                return client.start(self.interface.clone(), self.filter.clone());
+            }
+        }
         self.pktap_start_cancelled = false;
         self.pktap = Some(if bounded {
             pktap::Run::start_bounded(&self.interface, &self.filter, &self.interfaces)?
         } else {
             pktap::Run::start(&self.interface, &self.filter, &self.interfaces)?
         });
-        Ok("正在启动采集，可能需要系统授权".into())
+        Ok(crate::i18n::t(
+            lang,
+            "Starting capture (system authorization may be required)",
+            "正在启动采集，可能需要系统授权",
+        )
+        .into())
     }
     #[cfg(target_os = "macos")]
     pub(super) fn paged_source(&self) -> Option<crate::remote::feed::SourceId> {
         self.pktap.as_ref()?.paged_source().cloned()
     }
-    #[cfg(target_os="macos")]
-    pub(super) fn start_library_paged(&mut self, reserved:&crate::recording_staging::ReservedCapture)->Result<String,String>{
-        if self.capabilities().active { return Err("采集正在进行".into()) }
-        self.pktap_start_cancelled=false;
-        self.pktap=Some(pktap::Run::start_library(&self.interface,&self.filter,&self.interfaces,reserved)?);
-        Ok("正在启动采集，可能需要系统授权".into())
+    #[cfg(target_os = "macos")]
+    pub(super) fn start_library_paged(
+        &mut self,
+        reserved: &crate::recording_staging::ReservedCapture,
+    ) -> Result<String, String> {
+        let lang = crate::theme::thread_language();
+        if self.capabilities().active {
+            return Err(crate::i18n::t(lang, "Capture is already running", "采集正在进行").into());
+        }
+        self.pktap_start_cancelled = false;
+        self.pktap = Some(pktap::Run::start_library(
+            &self.interface,
+            &self.filter,
+            &self.interfaces,
+            reserved,
+        )?);
+        Ok(crate::i18n::t(
+            lang,
+            "Starting capture (system authorization may be required)",
+            "正在启动采集，可能需要系统授权",
+        )
+        .into())
     }
 
     /// Reserve the user-owned staging directory before invoking the capture
@@ -1039,14 +1133,19 @@ impl CaptureController {
         config: &crate::recording_staging::RecordingStorageConfig,
     ) -> Result<(crate::recording_staging::ReservedCapture, String), String> {
         use crate::recording_staging::ManagedCaptureKind;
+        let lang = crate::theme::thread_language();
         let kind = if self.process_capture {
             ManagedCaptureKind::Pktap
         } else {
             ManagedCaptureKind::Bpf
         };
-        let reserved = config
-            .reserve(kind)
-            .map_err(|e| format!("无法创建录制目录：{e}"))?;
+        let reserved = config.reserve(kind).map_err(|e| {
+            if lang.is_en() {
+                format!("Unable to create recording directory: {e}")
+            } else {
+                format!("无法创建录制目录：{e}")
+            }
+        })?;
         let result = if self.process_capture {
             self.start_pktap_managed(&reserved)
         } else {
@@ -1054,10 +1153,17 @@ impl CaptureController {
         };
         match result {
             Ok(status) => Ok((reserved, status)),
-            Err(error) => Err(format!(
-                "{error}；未完成录制保留在 {}",
-                reserved.directory.display()
-            )),
+            Err(error) => Err(if lang.is_en() {
+                format!(
+                    "{error}; incomplete recording retained at {}",
+                    reserved.directory.display()
+                )
+            } else {
+                format!(
+                    "{error}；未完成录制保留在 {}",
+                    reserved.directory.display()
+                )
+            }),
         }
     }
     #[cfg(target_os = "macos")]
@@ -1065,8 +1171,9 @@ impl CaptureController {
         &mut self,
         reserved: &crate::recording_staging::ReservedCapture,
     ) -> Result<String, String> {
+        let lang = crate::theme::thread_language();
         if self.capabilities().active {
-            return Err("采集正在进行".into());
+            return Err(crate::i18n::t(lang, "Capture is already running", "采集正在进行").into());
         }
         self.pktap_start_cancelled = false;
         self.pktap = Some(pktap::Run::start_managed(
@@ -1075,7 +1182,12 @@ impl CaptureController {
             &self.interfaces,
             reserved,
         )?);
-        Ok("正在启动采集，可能需要系统授权".into())
+        Ok(crate::i18n::t(
+            lang,
+            "Starting capture (system authorization may be required)",
+            "正在启动采集，可能需要系统授权",
+        )
+        .into())
     }
     #[cfg(target_os = "linux")]
     pub fn start_managed(
@@ -1083,15 +1195,27 @@ impl CaptureController {
         config: &crate::recording_staging::RecordingStorageConfig,
     ) -> Result<(crate::recording_staging::ReservedCapture, String), String> {
         use crate::recording_staging::ManagedCaptureKind;
-        let reserved = config
-            .reserve(ManagedCaptureKind::Bpf)
-            .map_err(|e| format!("无法创建录制目录：{e}"))?;
+        let lang = crate::theme::thread_language();
+        let reserved = config.reserve(ManagedCaptureKind::Bpf).map_err(|e| {
+            if lang.is_en() {
+                format!("Unable to create recording directory: {e}")
+            } else {
+                format!("无法创建录制目录：{e}")
+            }
+        })?;
         match self.start(false) {
             Ok(status) => Ok((reserved, status)),
-            Err(error) => Err(format!(
-                "{error}；未完成录制保留在 {}",
-                reserved.directory.display()
-            )),
+            Err(error) => Err(if lang.is_en() {
+                format!(
+                    "{error}; incomplete recording retained at {}",
+                    reserved.directory.display()
+                )
+            } else {
+                format!(
+                    "{error}；未完成录制保留在 {}",
+                    reserved.directory.display()
+                )
+            }),
         }
     }
     pub fn stop(&mut self) {
@@ -1131,6 +1255,7 @@ impl CaptureController {
         {
             use protocol_analyzer_core::macos::{ErrorKind, Outcome, State};
             use protocol_analyzer_core::{Knowledge, StopReason};
+            let lang = crate::theme::thread_language();
             let phase = self.phase();
             if let Some(run) = &mut self.pktap {
                 let (frames, finished, dropped) = run.poll();
@@ -1138,7 +1263,14 @@ impl CaptureController {
                 if let Some(source) = run.paged_source().cloned() {
                     let reason = finished.map(|result| {
                         if self.pktap_start_cancelled {
-                            StopReason::Failed("已取消系统授权或采集启动".into())
+                            StopReason::Failed(
+                                crate::i18n::t(
+                                    lang,
+                                    "System authorization or capture startup was cancelled",
+                                    "已取消系统授权或采集启动",
+                                )
+                                .into(),
+                            )
                         } else {
                             match result {
                                 Ok(()) if run.stopping => StopReason::UserStopped,
@@ -1160,9 +1292,19 @@ impl CaptureController {
                     } else if events.is_empty() && run.count == 0 {
                         events.push(CaptureEvent::Status(
                             match phase {
-                                CapturePhase::Starting => "等待系统授权或采集启动",
-                                CapturePhase::Capturing => "采集中，等待第一条报文",
-                                CapturePhase::Stopping => "正在停止",
+                                CapturePhase::Starting => crate::i18n::t(
+                                    lang,
+                                    "Waiting for system authorization or capture startup",
+                                    "等待系统授权或采集启动",
+                                ),
+                                CapturePhase::Capturing => crate::i18n::t(
+                                    lang,
+                                    "Capturing, waiting for first packet",
+                                    "采集中，等待第一条报文",
+                                ),
+                                CapturePhase::Stopping => {
+                                    crate::i18n::t(lang, "Stopping", "正在停止")
+                                }
                                 CapturePhase::Idle => unreachable!(),
                             }
                             .into(),
@@ -1176,38 +1318,61 @@ impl CaptureController {
                         frames,
                     });
                 }
-                events.push(CaptureEvent::Status(format!(
-                    "{} | {} 帧 | 队列丢弃 {} | 内核丢弃未知",
-                    match phase {
-                        CapturePhase::Stopping => "正在停止",
-                        CapturePhase::Starting => "等待系统授权或采集启动",
-                        CapturePhase::Capturing => "采集中",
-                        CapturePhase::Idle => unreachable!(),
-                    },
-                    run.count,
-                    dropped
-                )));
+                let phase_label = match phase {
+                    CapturePhase::Stopping => crate::i18n::t(lang, "Stopping", "正在停止"),
+                    CapturePhase::Starting => crate::i18n::t(
+                        lang,
+                        "Waiting for system authorization or capture startup",
+                        "等待系统授权或采集启动",
+                    ),
+                    CapturePhase::Capturing => crate::i18n::t(lang, "Capturing", "采集中"),
+                    CapturePhase::Idle => unreachable!(),
+                };
+                events.push(CaptureEvent::Status(if lang.is_en() {
+                    format!(
+                        "{phase_label} | {} frames | queue dropped {} | kernel dropped unknown",
+                        run.count, dropped
+                    )
+                } else {
+                    format!(
+                        "{phase_label} | {} 帧 | 队列丢弃 {} | 内核丢弃未知",
+                        run.count, dropped
+                    )
+                }));
                 if let Some(result) = finished {
                     // The tee records before queue admission: UI queue drops do
                     // not remove packets from the complete original stream.
                     let recording = if result.is_ok() {
                         std::fs::File::open(&run.recording.path)
                             .map(Some)
-                            .map_err(|error| format!("无法读取原始录制：{error}"))
+                            .map_err(|error| {
+                                if lang.is_en() {
+                                    format!("Unable to read original recording: {error}")
+                                } else {
+                                    format!("无法读取原始录制：{error}")
+                                }
+                            })
                     } else {
                         Ok(None)
                     };
                     let reason = match result {
-                        _ if self.pktap_start_cancelled => {
-                            StopReason::Failed("已取消授权或采集启动".into())
-                        }
+                        _ if self.pktap_start_cancelled => StopReason::Failed(
+                            crate::i18n::t(
+                                lang,
+                                "Authorization or capture startup was cancelled",
+                                "已取消授权或采集启动",
+                            )
+                            .into(),
+                        ),
                         Ok(()) if run.stopping => StopReason::UserStopped,
                         Ok(()) => StopReason::Completed,
                         Err(e) => StopReason::Failed(e),
                     };
                     events.push(CaptureEvent::FinishedRecording {
                         reason,
-                        kernel_dropped: run.kernel_dropped().map_or(Knowledge::Unknown, Knowledge::Known),
+                        kernel_dropped: run
+                            .kernel_dropped()
+                            .map_or(Knowledge::Unknown, Knowledge::Known),
                         queue_dropped: dropped,
                         recording,
                     });
@@ -1233,21 +1398,29 @@ impl CaptureController {
             }
             let stats = live.capture.stats();
             let label = match phase {
-                CapturePhase::Starting if live.authorized => "等待系统授权",
-                CapturePhase::Starting => "正在启动",
-                CapturePhase::Capturing => "采集中",
-                CapturePhase::Stopping => "正在停止",
+                CapturePhase::Starting if live.authorized => {
+                    crate::i18n::t(lang, "Waiting for system authorization", "等待系统授权")
+                }
+                CapturePhase::Starting => crate::i18n::t(lang, "Starting", "正在启动"),
+                CapturePhase::Capturing => crate::i18n::t(lang, "Capturing", "采集中"),
+                CapturePhase::Stopping => crate::i18n::t(lang, "Stopping", "正在停止"),
                 CapturePhase::Idle => unreachable!(),
             };
-            let mut detail = format!(
-                "{label} | {} 帧 | 队列丢弃 {} | 内核丢弃 {}{}",
-                live.count,
-                stats.queue_dropped,
-                stats
-                    .kernel_dropped
-                    .map_or("未知".into(), |n| n.to_string()),
-                ""
+            let kernel_dropped_text = stats.kernel_dropped.map_or_else(
+                || crate::i18n::t(lang, "unknown", "未知").to_owned(),
+                |n| n.to_string(),
             );
+            let mut detail = if lang.is_en() {
+                format!(
+                    "{label} | {} frames | queue dropped {} | kernel dropped {kernel_dropped_text}",
+                    live.count, stats.queue_dropped
+                )
+            } else {
+                format!(
+                    "{label} | {} 帧 | 队列丢弃 {} | 内核丢弃 {kernel_dropped_text}",
+                    live.count, stats.queue_dropped
+                )
+            };
             if let State::Finished(outcome) = state {
                 let denied = matches!(&outcome, Outcome::Failed(e) if e.kind == ErrorKind::PermissionDenied)
                     || (live.authorized && live.count == 0);
@@ -1255,9 +1428,15 @@ impl CaptureController {
                     Outcome::UserStopped => StopReason::UserStopped,
                     Outcome::Completed => StopReason::Completed,
                     Outcome::Failed(e) => {
-                        detail = format!(
-                            "采集失败：{e} | {detail}；可打开 PCAP，程序不会自动申请管理员权限。"
-                        );
+                        detail = if lang.is_en() {
+                            format!(
+                                "Capture failed: {e} | {detail}; you can open a PCAP file, administrator privileges are not requested automatically."
+                            )
+                        } else {
+                            format!(
+                                "采集失败：{e} | {detail}；可打开 PCAP，程序不会自动申请管理员权限。"
+                            )
+                        };
                         StopReason::Failed(e.to_string())
                     }
                 };
@@ -1280,6 +1459,7 @@ impl CaptureController {
         {
             use protocol_analyzer_core::linux::{ErrorKind, Outcome, State};
             use protocol_analyzer_core::{Knowledge, StopReason};
+            let lang = crate::theme::thread_language();
             let phase = self.phase();
             let Some(live) = &mut self.live else {
                 return Vec::new();
@@ -1299,19 +1479,26 @@ impl CaptureController {
             }
             let stats = live.capture.stats();
             let label = match phase {
-                CapturePhase::Starting => "正在启动",
-                CapturePhase::Capturing => "采集中",
-                CapturePhase::Stopping => "正在停止",
+                CapturePhase::Starting => crate::i18n::t(lang, "Starting", "正在启动"),
+                CapturePhase::Capturing => crate::i18n::t(lang, "Capturing", "采集中"),
+                CapturePhase::Stopping => crate::i18n::t(lang, "Stopping", "正在停止"),
                 CapturePhase::Idle => unreachable!(),
             };
-            let detail = format!(
-                "{label} | {} 帧 | 队列丢弃 {} | 内核丢弃 {}",
-                live.count,
-                stats.queue_dropped,
-                stats
-                    .kernel_dropped
-                    .map_or("未知".into(), |n| n.to_string()),
+            let kernel_dropped_text = stats.kernel_dropped.map_or_else(
+                || crate::i18n::t(lang, "unknown", "未知").to_owned(),
+                |n| n.to_string(),
             );
+            let detail = if lang.is_en() {
+                format!(
+                    "{label} | {} frames | queue dropped {} | kernel dropped {kernel_dropped_text}",
+                    live.count, stats.queue_dropped
+                )
+            } else {
+                format!(
+                    "{label} | {} 帧 | 队列丢弃 {} | 内核丢弃 {kernel_dropped_text}",
+                    live.count, stats.queue_dropped
+                )
+            };
             if let State::Finished(outcome) = state {
                 let denied =
                     matches!(&outcome, Outcome::Failed(e) if e.kind == ErrorKind::PermissionDenied);
@@ -1338,45 +1525,71 @@ impl CaptureController {
         #[cfg(target_os = "windows")]
         {
             use protocol_analyzer_core::windows::{ErrorKind, Outcome, State};
-            use protocol_analyzer_core::{Knowledge,StopReason};
-            let phase=self.phase();
-            let Some(run)=&mut self.windows_run else{return Vec::new()};
-            let capture=&run.capture;
-            let mut events=Vec::new();
-            let mut batch=capture.drain_observed(4096);
-            let state=capture.state();
-            if matches!(state,State::Finished(_)) {
+            use protocol_analyzer_core::{Knowledge, StopReason};
+            let lang = crate::theme::thread_language();
+            let phase = self.phase();
+            let Some(run) = &mut self.windows_run else {
+                return Vec::new();
+            };
+            let capture = &run.capture;
+            let mut events = Vec::new();
+            let mut batch = capture.drain_observed(4096);
+            let state = capture.state();
+            if matches!(state, State::Finished(_)) {
                 batch.extend(capture.drain_observed(usize::MAX));
             }
-            run.count=run.count.saturating_add(batch.len());
-            if !batch.is_empty(){
-                events.push(CaptureEvent::BatchWithEvidence{source:capture.source(),frames:batch});
-            }
-            let stats=capture.stats();
-            let note=windows_observation_note(stats);
-            if let State::Finished(outcome)=state {
-                self.permission_denied=matches!(&outcome,Outcome::Failed(e) if e.kind==ErrorKind::PermissionDenied);
-                let reason=match (outcome,note) {
-                    (Outcome::Failed(e),_)=>StopReason::Failed(e.to_string()),
-                    (_,Some(note))=>StopReason::Failed(note),
-                    (Outcome::UserStopped,None)=>StopReason::UserStopped,
-                    (Outcome::Completed,None)=>StopReason::Completed,
-                };
-                events.push(CaptureEvent::Finished{
-                    reason,kernel_dropped:Knowledge::Unknown,queue_dropped:stats.queue_dropped,
+            run.count = run.count.saturating_add(batch.len());
+            if !batch.is_empty() {
+                events.push(CaptureEvent::BatchWithEvidence {
+                    source: capture.source(),
+                    frames: batch,
                 });
-                self.windows_run=None;
-            } else {
-                let label=match phase {
-                    CapturePhase::Starting=>"正在打开网卡",
-                    CapturePhase::Capturing if run.ethernet=>"以太网",
-                    CapturePhase::Capturing=>"IPv4",
-                    CapturePhase::Stopping=>"正在停止",
-                    CapturePhase::Idle=>unreachable!()
+            }
+            let stats = capture.stats();
+            let note = windows_observation_note(stats);
+            if let State::Finished(outcome) = state {
+                self.permission_denied =
+                    matches!(&outcome, Outcome::Failed(e) if e.kind == ErrorKind::PermissionDenied);
+                let reason = match (outcome, note) {
+                    (Outcome::Failed(e), _) => StopReason::Failed(e.to_string()),
+                    (_, Some(note)) => StopReason::Failed(note),
+                    (Outcome::UserStopped, None) => StopReason::UserStopped,
+                    (Outcome::Completed, None) => StopReason::Completed,
                 };
-                let mut msg=format!("{label} · {} 帧",run.count);
-                if stats.queue_dropped>0{msg.push_str(&format!(" · 队列丢弃 {}",stats.queue_dropped));}
-                if let Some(note)=note{msg.push_str(" · ");msg.push_str(&note);}
+                events.push(CaptureEvent::Finished {
+                    reason,
+                    kernel_dropped: Knowledge::Unknown,
+                    queue_dropped: stats.queue_dropped,
+                });
+                self.windows_run = None;
+            } else {
+                let label = match phase {
+                    CapturePhase::Starting => {
+                        crate::i18n::t(lang, "Opening adapter", "正在打开网卡")
+                    }
+                    CapturePhase::Capturing if run.ethernet => {
+                        crate::i18n::t(lang, "Ethernet", "以太网")
+                    }
+                    CapturePhase::Capturing => "IPv4",
+                    CapturePhase::Stopping => crate::i18n::t(lang, "Stopping", "正在停止"),
+                    CapturePhase::Idle => unreachable!(),
+                };
+                let mut msg = if lang.is_en() {
+                    format!("{label} · {} frames", run.count)
+                } else {
+                    format!("{label} · {} 帧", run.count)
+                };
+                if stats.queue_dropped > 0 {
+                    if lang.is_en() {
+                        msg.push_str(&format!(" · queue dropped {}", stats.queue_dropped));
+                    } else {
+                        msg.push_str(&format!(" · 队列丢弃 {}", stats.queue_dropped));
+                    }
+                }
+                if let Some(note) = note {
+                    msg.push_str(" · ");
+                    msg.push_str(&note);
+                }
                 events.push(CaptureEvent::Status(msg));
             }
             events

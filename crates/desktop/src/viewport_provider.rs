@@ -135,6 +135,7 @@ pub(crate) fn is_transient_busy_error(msg: &str) -> bool {
         || msg.contains("SQLite 6:")
         || msg.contains("database is locked")
         || msg.contains("database table is locked")
+        || msg.contains("database is busy")
 }
 const REMOTE_LIVE_SUMMARY_REFRESH: Duration = Duration::from_millis(750);
 const LIVE_SUMMARY_REFRESH_MAX: Duration = Duration::from_millis(2000);
@@ -1177,10 +1178,10 @@ impl ViewportProvider {
         self.transient_retry_after = None;
         self.facets_cooldown_due = None;
         self.analytics_cooldown_due = None;
+        self.invalidate_local_queries_keep_visible(true);
         if self.is_remote_indexed() {
             self.worker.reset_remote_bridge();
         }
-        self.invalidate_local_queries_keep_visible(true);
     }
 
     pub fn retry_remote(&mut self) {
@@ -1203,6 +1204,11 @@ impl ViewportProvider {
             ||bounds.last_ns<self.bounds.last_ns||self.active_stopped&&count!=self.through_id{
             return Err("远端录制的已确认范围发生了变化，请重新选择录制".into())
         }
+        // Mirror `advance_active`: never mutate `through_id`, `bounds`,
+        // `frame.bounds`, or `active_stopped` while latched in error.
+        if self.error.is_some() {
+            return Ok(false);
+        }
         if count==self.through_id{
             if stopped && !self.active_stopped {
                 self.last_facets_completed = None;
@@ -1215,7 +1221,7 @@ impl ViewportProvider {
         }
         // Let a complete set of pages arrive before taking the next
         // snapshot. Repeated status replies must never cancel a slow read.
-        if self.error.is_none() && (self.inflight.is_some() || !self.queue.is_empty()){
+        if self.inflight.is_some() || !self.queue.is_empty(){
             return Ok(false)
         }
         let earliest = append::remote_floor(self.through_id, self.bounds, bounds, ordered_after);
@@ -2104,6 +2110,80 @@ impl ViewportProvider {
         self.overview_visible_ns = visible_ns(range);
     }
 
+    fn compute_aligned_viewport_scope(
+        &self,
+        view: (f64, f64),
+        filter: Filter,
+        snap_live_stride: bool,
+    ) -> Result<(Scope, Scope, i128), String> {
+        let (start_ns, end_ns) = self.bounds.absolute();
+        let raw_duration = self.bounds.duration_seconds();
+        let duration = raw_duration.max(0.000_000_001);
+        let raw_viewport = if self.local && view.0 <= 0.0 && view.1 >= duration {
+            Scope {
+                local_section: self.local_section,
+                through_id: self.through_id,
+                start_ns,
+                end_ns,
+                filter,
+            }
+        } else {
+            let start = view.0.clamp(0.0, raw_duration);
+            let end = view.1.clamp(0.0, raw_duration + 0.000_000_001);
+            let mut scope = self.bounds.scope(
+                self.through_id,
+                start,
+                end.max(start + 0.000_000_001),
+                filter,
+            )?;
+            scope.local_section = self.local_section;
+            scope
+        };
+        let (mut aligned, width_ns) = aligned_histogram(&raw_viewport, start_ns, visible_ns(view));
+        if snap_live_stride {
+            let stride = width_ns.saturating_mul(4);
+            if stride > 0 {
+                let offset = aligned.start_ns.saturating_sub(start_ns).max(0);
+                let snapped_start = (start_ns + (offset / stride) * stride).max(start_ns);
+                let span = aligned.end_ns.saturating_sub(snapped_start);
+                if span > 0 && (span - 1) / width_ns + 1 <= 256 {
+                    aligned.start_ns = snapped_start;
+                }
+            }
+        }
+        Ok((raw_viewport, aligned, width_ns))
+    }
+
+    pub(super) fn aligned_timeline_grid(
+        &self,
+        view: (f64, f64),
+    ) -> Option<(super::plot_ui::StableGrid, Vec<i128>)> {
+        let (_, aligned, viewport_width) = self
+            .compute_aligned_viewport_scope(
+                view,
+                Filter::default(),
+                self.is_appending() && self.replay_limit.is_none(),
+            )
+            .ok()?;
+        let viewport = clip_replay(aligned, self.replay_limit);
+        if viewport_width <= 0 || viewport.end_ns <= viewport.start_ns {
+            return None;
+        }
+        let max_bins = protocol_analyzer_paged_history::topology::MAX_BINS as i128;
+        let bins = (((viewport.end_ns - viewport.start_ns - 1) / viewport_width) + 1)
+            .clamp(1, max_bins) as usize;
+        let edges_ns: Vec<i128> = (0..=bins)
+            .map(|i| viewport.start_ns + (i as i128) * viewport_width)
+            .collect();
+        let origin_ns = i128::from(self.bounds.first_ns);
+        let grid = super::plot_ui::StableGrid {
+            start: (viewport.start_ns - origin_ns) as f64 / 1e9,
+            step: viewport_width as f64 / 1e9,
+            bins,
+        };
+        Some((grid, edges_ns))
+    }
+
     pub fn sync_scopes(
         &mut self,
         view: (f64, f64),
@@ -2137,7 +2217,6 @@ impl ViewportProvider {
             filter: filter.clone(),
         };
         let raw_duration = self.bounds.duration_seconds();
-        let duration = raw_duration.max(0.000_000_001);
         let to_scope = |range: (f64, f64), scope_filter: Filter| {
             let start = range.0.clamp(0.0, raw_duration);
             let end = range.1.clamp(0.0, raw_duration + 0.000_000_001);
@@ -2153,11 +2232,11 @@ impl ViewportProvider {
                     scope
                 })
         };
-        let viewport = if self.local && view.0 <= 0.0 && view.1 >= duration {
-            overall.clone()
-        } else {
-            to_scope(view, filter.clone())?
-        };
+        let (viewport, aligned_base, viewport_width) = self.compute_aligned_viewport_scope(
+            view,
+            filter.clone(),
+            self.is_appending() && replay_position.is_none(),
+        )?;
         let mut filtered_rows = if let Some(range) = selection {
             to_scope(range, filter.clone())?
         } else {
@@ -2193,22 +2272,10 @@ impl ViewportProvider {
             filtered_rows.clone()
         };
         let (overview, overall_width) = aligned_histogram(&overall, start_ns, self.overview_visible_ns);
-        self.lanes.window = Some(viewport.clone());
-        let (mut viewport, viewport_width) = aligned_histogram(&viewport, start_ns, visible_ns(view));
-        if self.is_appending() && replay_position.is_none() {
-            let stride = viewport_width.saturating_mul(4);
-            if stride > 0 {
-                let offset = viewport.start_ns.saturating_sub(start_ns).max(0);
-                let snapped_start = (start_ns + (offset / stride) * stride).max(start_ns);
-                let span = viewport.end_ns.saturating_sub(snapped_start);
-                if span > 0 && (span - 1) / viewport_width + 1 <= 256 {
-                    viewport.start_ns = snapped_start;
-                }
-            }
-        }
-        self.lanes.base = Some(viewport.clone());
+        self.lanes.window = Some(viewport);
+        self.lanes.base = Some(aligned_base.clone());
         let aligned_overall = clip_replay(overview,limit);
-        let aligned_viewport = clip_replay(viewport.clone(),limit);
+        let aligned_viewport = clip_replay(aligned_base.clone(),limit);
         if self.overview_scope.as_ref() != Some(&aligned_overall) || self.overview_width_ns != overall_width {
             self.histogram(Chart::Overview, aligned_overall.clone(), overall_width)?;
             self.overview_scope = Some(aligned_overall);
@@ -2239,7 +2306,7 @@ impl ViewportProvider {
             self.viewport_width_ns = viewport_width;
         }
         let context = self.local.then(|| {
-            let mut scope = viewport;
+            let mut scope = aligned_base;
             scope.filter = Filter::default();
             (clip_replay(scope,limit), viewport_width)
         });
@@ -2758,14 +2825,20 @@ impl ViewportProvider {
 
     fn clear_cancelled_task_scope(&mut self, task: &Task) {
         match task {
-            Task::Histogram(Chart::Overview, ..) => {
-                if self.overview_ready_scope != self.overview_scope {
+            Task::Histogram(Chart::Overview, _, _, width) => {
+                if self.overview_ready_scope != self.overview_scope
+                    || self.overview.as_ref().map(|b| b.width_ns) != Some(*width)
+                {
                     self.overview_scope = None;
+                    self.overview_width_ns = 0;
                 }
             }
-            Task::Histogram(Chart::Viewport, ..) => {
-                if self.viewport_ready_scope != self.viewport_scope {
+            Task::Histogram(Chart::Viewport, _, _, width) => {
+                if self.viewport_ready_scope != self.viewport_scope
+                    || self.viewport.as_ref().map(|b| b.width_ns) != Some(*width)
+                {
                     self.viewport_scope = None;
+                    self.viewport_width_ns = 0;
                 }
             }
             Task::Histogram(Chart::ViewportContext, ..) => {
@@ -2773,16 +2846,36 @@ impl ViewportProvider {
                     self.context_scope = None;
                 }
             }
-            Task::Rows(scope, _) => {
+            Task::Rows(scope, _) | Task::ReplayRows(scope, _) => {
                 if self.rows_scope.as_ref() == Some(scope)
                     && self.visible_page_scope.as_ref() != Some(scope)
                 {
                     self.rows_scope = None;
                 }
             }
-            Task::Reveal(_, point, _) => {
+            Task::Reveal(scope, point, _) => {
                 if self.local_reveal == Some(*point) {
                     self.local_reveal = None;
+                }
+                if self.rows_scope.as_ref() == Some(scope)
+                    && self.visible_page_scope.as_ref() != Some(scope)
+                {
+                    self.rows_scope = None;
+                }
+            }
+            Task::Detail(expected, packet_id, snapshot) => {
+                if self.selected == Some((*snapshot, *packet_id)) && self.detail.is_none() {
+                    if *snapshot == self.through_id {
+                        if !self.queue.iter().any(|t| matches!(t, Task::Detail(..))) {
+                            self.queue.push_front(Task::Detail(
+                                expected.clone(),
+                                *packet_id,
+                                *snapshot,
+                            ));
+                        }
+                    } else {
+                        self.selected = None;
+                    }
                 }
             }
             Task::ProtocolFacets(scope) => {
@@ -5812,6 +5905,179 @@ mod aligned_grid_tests {
     }
 
     #[test]
+    fn benign_cancel_recovers_detail_replay_reveal_and_histogram_width_changes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let ctx = egui::Context::default();
+        let source = SourceId {
+            host: "fixture".into(),
+            profile: "远端",
+            profile_id: String::new(),
+            generation: None,
+            started_ns: None,
+            session: "cancel-recovery".into(),
+            interface: "eth0".into(),
+        };
+        let bounds = TimeBounds::new(1_000, 2_000).unwrap();
+        let scope = Scope {
+            local_section: None,
+            through_id: 10,
+            start_ns: 1_000,
+            end_ns: 2_001,
+            filter: Filter::default(),
+        };
+
+        // 1. Task::Detail cancelled once on current snapshot re-queues and recovers automatically.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_rpc = Arc::clone(&calls);
+        let detail_rpc: Arc<
+            dyn Fn(serde_json::Value) -> Result<serde_json::Value, String> + Send + Sync,
+        > = Arc::new(move |_| match calls_rpc.fetch_add(1, Ordering::AcqRel) {
+            0 => Err("SQLite 9: interrupted".into()),
+            _ => Ok(serde_json::json!({
+                "snapshot_last_id": "10",
+                "row": {
+                    "packet_id": "7",
+                    "time_ns": "1500",
+                    "linktype": 1,
+                    "captured_len": 2,
+                    "original_len": 2,
+                    "protocol": "UDP",
+                    "summary": "detail-ok",
+                    "source_mac": null,
+                    "destination_mac": null,
+                    "source_ip": null,
+                    "destination_ip": null
+                },
+                "raw_hex": "dead",
+                "fields": [],
+                "truncated_fields": false
+            })),
+        });
+        let worker =
+            RangeView::mock_with_capabilities(source, detail_rpc, true, true).unwrap();
+        let mut p = ViewportProvider::new(worker, bounds, 10);
+        p.selected = Some((10, 7));
+        p.detail = None;
+        p.queue.push_front(Task::Detail(None, 7, 10));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while p.detail.is_none() && Instant::now() < deadline {
+            p.poll(&ctx);
+            assert!(p.error.is_none(), "benign cancel must not latch error: {:?}", p.error);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(calls.load(Ordering::Acquire), 2);
+        assert_eq!(p.detail.as_ref().map(|d| d.row.packet_id), Some(7));
+
+        // 1b. Task::Detail cancelled for a mismatched snapshot clears `selected`.
+        p.detail = None;
+        p.selected = Some((9, 7));
+        p.clear_cancelled_task_scope(&Task::Detail(None, 7, 9));
+        assert!(p.selected.is_none());
+
+        // 2. Task::ReplayRows cancelled clears `rows_scope` when not visible.
+        p.rows_scope = Some(scope.clone());
+        p.visible_page_scope = None;
+        p.clear_cancelled_task_scope(&Task::ReplayRows(scope.clone(), None));
+        assert!(p.rows_scope.is_none());
+
+        // 3. Task::Reveal cancelled clears both `local_reveal` and `rows_scope`.
+        let point = ReplayPoint {
+            time_ns: 1_500,
+            packet_id: 7,
+        };
+        p.local_reveal = Some(point);
+        p.rows_scope = Some(scope.clone());
+        p.visible_page_scope = None;
+        p.clear_cancelled_task_scope(&Task::Reveal(scope.clone(), point, 8));
+        assert!(p.local_reveal.is_none());
+        assert!(p.rows_scope.is_none());
+
+        // 4. Task::Histogram(Overview | Viewport) cancelled after a width-only change
+        //    clears scope and width even when `ready_scope == scope`.
+        let old_bins = TimelineProtocolBins {
+            origin_ns: 1_000,
+            start_ns: 1_000,
+            end_ns: 2_001,
+            width_ns: 500,
+            bins: 2,
+            protocols: Arc::from([("UDP".into(), vec![1, 1])]),
+            wire_bytes: None,
+        };
+        p.overview = Some(old_bins.clone());
+        p.overview_ready_scope = Some(scope.clone());
+        p.overview_scope = Some(scope.clone());
+        p.overview_width_ns = 100;
+        let ov_buckets = ProtocolBuckets::new(scope.clone(), 100, true).unwrap();
+        p.clear_cancelled_task_scope(&Task::Histogram(
+            Chart::Overview,
+            ov_buckets,
+            scope.start_ns,
+            100,
+        ));
+        assert!(p.overview_scope.is_none());
+        assert_eq!(p.overview_width_ns, 0);
+
+        p.viewport = Some(old_bins);
+        p.viewport_ready_scope = Some(scope.clone());
+        p.viewport_scope = Some(scope.clone());
+        p.viewport_width_ns = 100;
+        let vp_buckets = ProtocolBuckets::new(scope.clone(), 100, true).unwrap();
+        p.clear_cancelled_task_scope(&Task::Histogram(
+            Chart::Viewport,
+            vp_buckets,
+            scope.start_ns,
+            100,
+        ));
+        assert!(p.viewport_scope.is_none());
+        assert_eq!(p.viewport_width_ns, 0);
+    }
+
+    #[test]
+    fn advance_remote_does_not_mutate_state_while_error_is_latched() {
+        let generation = "00112233445566778899aabbccddeeff";
+        let source = SourceId {
+            host: "remote-host".into(),
+            profile: "正式",
+            profile_id: String::new(),
+            generation: Some(generation.into()),
+            started_ns: None,
+            session: "remote-error-guard".into(),
+            interface: "eth0".into(),
+        };
+        let worker = RangeView::mock_indexed(
+            source,
+            generation.into(),
+            Arc::new(|_| Err("unexpected rpc".into())),
+            crate::remote::range_view::IndexFeatures::default(),
+        )
+        .unwrap();
+        let initial_bounds = TimeBounds::new(1_000_000_000, 2_000_000_000).unwrap();
+        let section = crate::local_viewport::Section::remote(initial_bounds, 10);
+        let mut p = ViewportProvider::new_local(worker, vec![section].into(), 10).unwrap();
+        let initial_frame_bounds = p.frame.bounds;
+
+        p.error = Some("remote connection lost".into());
+        let newer_bounds = TimeBounds::new(1_000_000_000, 5_000_000_000).unwrap();
+        assert!(
+            !p.advance_remote(newer_bounds, 25, true, None).unwrap(),
+            "advance_remote must be a no-op while latched in error"
+        );
+        assert_eq!(p.through_id, 10);
+        assert_eq!(p.bounds, initial_bounds);
+        assert_eq!(p.frame.bounds, initial_frame_bounds);
+        assert!(!p.active_stopped);
+
+        // Once retry() clears the error, advance_remote resumes advancing cleanly.
+        p.retry();
+        assert!(p.error.is_none());
+        assert!(p.advance_remote(newer_bounds, 25, true, None).unwrap());
+        assert_eq!(p.through_id, 25);
+        assert_eq!(p.bounds, newer_bounds);
+        assert!(p.active_stopped);
+    }
+
+    #[test]
     fn live_tail_overlay_fills_historical_pan_gap_and_respects_unsupported_filter() {
         let source = SourceId {
             host: String::new(),
@@ -6093,5 +6359,90 @@ mod aligned_grid_tests {
 
         p.join_local_worker();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn aligned_timeline_grid_matches_sync_scopes_with_replay_identically() {
+        let source = SourceId {
+            host: String::new(),
+            profile: crate::local_viewport::PROFILE,
+            profile_id: String::new(),
+            generation: None,
+            started_ns: None,
+            session: "aligned-grid-identity".into(),
+            interface: "en0".into(),
+        };
+        let worker = RangeView::mock(source, Arc::new(|_| panic!("unexpected query"))).unwrap();
+        let bounds = TimeBounds::new(1_000_000_000, 61_250_000_000).unwrap();
+        let mut p = ViewportProvider::new(worker, bounds, 500);
+        p.local = true;
+        p.local_section = Some(0);
+
+        let verify = |p: &mut ViewportProvider,
+                      view: (f64, f64),
+                      replay: Option<(i128, Option<ReplayPoint>)>| {
+            p.sync_scopes_with_replay(view, None, Filter::default(), replay, false)
+                .unwrap();
+            let scope = p.viewport_scope.as_ref().expect("viewport_scope installed");
+            let width_ns = p.viewport_width_ns;
+            let expected_bins = ((scope.end_ns - scope.start_ns - 1) / width_ns + 1) as usize;
+            let (grid, edges_ns) = p
+                .aligned_timeline_grid(view)
+                .expect("aligned_timeline_grid must succeed");
+            assert_eq!(edges_ns.first().copied(), Some(scope.start_ns));
+            assert_eq!(edges_ns.len(), expected_bins + 1);
+            assert_eq!(grid.bins, expected_bins);
+            for pair in edges_ns.windows(2) {
+                assert_eq!(pair[1] - pair[0], width_ns);
+            }
+            let origin_ns = i128::from(p.bounds.first_ns);
+            assert_eq!(grid.start, (scope.start_ns - origin_ns) as f64 / 1e9);
+            assert_eq!(grid.step, width_ns as f64 / 1e9);
+            let topo_view = protocol_analyzer_paged_history::topology::View {
+                interval: (scope.start_ns, scope.end_ns),
+                edges_ns,
+                through: None,
+                focus: None,
+                rank: Default::default(),
+                mode: Default::default(),
+                cards: [8, 8],
+                search: String::new(),
+                page: 0,
+            };
+            assert!(topo_view.validate().is_ok());
+        };
+
+        // 1. Static recording across full duration and arbitrary zoomed sub-ranges.
+        for view in [(0.0, 60.25), (3.17, 18.93), (12.004, 12.456)] {
+            verify(&mut p, view, None);
+        }
+
+        // 2. Replay limit active: clipped bin count and start/step match identically.
+        verify(&mut p, (3.17, 18.93), Some((11_500_000_000, None)));
+
+        // 3. Live appending (`stride = width_ns * 4` snapping active).
+        let live_source = SourceId {
+            host: "remote-host".into(),
+            profile: "正式",
+            profile_id: String::new(),
+            generation: Some("gen-live-grid".into()),
+            started_ns: None,
+            session: "aligned-grid-live".into(),
+            interface: "eth0".into(),
+        };
+        let live_worker = RangeView::mock_indexed(
+            live_source,
+            "gen-live-grid".into(),
+            Arc::new(|_| Err("unexpected rpc".into())),
+            crate::remote::range_view::IndexFeatures::default(),
+        )
+        .unwrap();
+        let live_section = crate::local_viewport::Section::remote(bounds, 500);
+        let mut live_p =
+            ViewportProvider::new_local(live_worker, vec![live_section].into(), 500).unwrap();
+        assert!(live_p.is_appending());
+        for view in [(30.15, 60.15), (45.33, 60.33), (0.0, 60.25)] {
+            verify(&mut live_p, view, None);
+        }
     }
 }

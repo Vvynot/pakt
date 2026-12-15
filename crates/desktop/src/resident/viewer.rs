@@ -19,6 +19,7 @@ pub(crate) struct Effects {
     pub front: bool,
     pub minute: bool,
     pub open_page: Option<String>,
+    pub open_file: Option<String>,
     pub focus_watch_rule: Option<serde_json::Value>,
     pub unpinned_watch_ids: Vec<String>,
     pub menu_pinned_rules: Vec<crate::live_telemetry::WatchRule>,
@@ -49,12 +50,15 @@ pub(crate) struct Client {
     pub(crate) prompt: bool,
     pub(crate) remember: bool,
     pub(crate) can_close: bool,
+    pub(crate) close_is_detach: bool,
+    quit_sent: bool,
     pub(crate) quit_requested: bool,
     synced_session: Option<String>,
     synced_markers: Vec<u64>,
     synced_marker_ack: u64,
     marker_op_seq: u64,
     open_page_seq: u64,
+    open_file_seq: u64,
     focus_watch_seq: u64,
     unpin_watch_seq: u64,
     pin_watch_seq: u64,
@@ -88,12 +92,15 @@ impl Client {
             prompt: false,
             remember: false,
             can_close: false,
+            close_is_detach: false,
+            quit_sent: false,
             quit_requested: false,
             synced_session: None,
             synced_markers: Vec::new(),
             synced_marker_ack: 0,
             marker_op_seq: 0,
             open_page_seq: 0,
+            open_file_seq: 0,
             focus_watch_seq: 0,
             unpin_watch_seq: 0,
             pin_watch_seq: 0,
@@ -111,6 +118,52 @@ impl Client {
             ..Default::default()
         });
         (client, parent_sock)
+    }
+    #[cfg(test)]
+    pub(crate) fn test_pair_with_parent() -> (Self, TestParent) {
+        let (parent_sock, viewer_sock) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (parent_tx, parent_rx) = std::sync::mpsc::channel();
+        let (viewer_tx, viewer_rx) = std::sync::mpsc::channel();
+        let parent = transport::Parent::new(parent_sock, move || {
+            let _ = parent_tx.send(());
+        })
+        .unwrap();
+        let viewer = transport::Viewer::new(viewer_sock, move || {
+            let _ = viewer_tx.send(());
+        })
+        .unwrap();
+        let mut client = Self::new(viewer);
+        client.latest = Some(Snapshot::default());
+        (
+            client,
+            TestParent {
+                parent,
+                parent_rx,
+                viewer_rx,
+            },
+        )
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_stopped_session(&mut self, session: &str) {
+        self.latest = Some(Snapshot {
+            session: session.into(),
+            phase: Phase::Idle,
+            publication: Some(Publication {
+                location: super::Location {
+                    scratch: std::path::PathBuf::new(),
+                    original: std::path::PathBuf::new(),
+                    dir_id: (0, 0),
+                    file_id: (0, 0),
+                },
+                frames: 1,
+                bytes: 64,
+                sections: Vec::new(),
+                sealed: true,
+                recent: Vec::new(),
+                tail_rows: Vec::new(),
+            }),
+            ..Default::default()
+        });
     }
 
     #[allow(dead_code)]
@@ -169,7 +222,12 @@ impl Client {
         Ok(())
     }
     pub fn request_quit(&mut self) -> Result<(), String> {
-        self.link.send(Command::Quit)
+        if self.quit_sent {
+            return Ok(());
+        }
+        self.link.send(Command::Quit)?;
+        self.quit_sent = true;
+        Ok(())
     }
     pub fn release_previous(&mut self, session: String) {
         let _ = self.link.send(Command::ReleasePrevious { session });
@@ -378,6 +436,7 @@ impl Client {
                 self.close_ticket = None;
                 if next.phase == Phase::Idle {
                     self.can_close = true;
+                    self.close_is_detach = false;
                 }
             }
         }
@@ -444,15 +503,20 @@ impl Client {
         if self.stop_for_discard && stop_settled {
             self.stop_for_discard = false;
             self.can_close = true;
+            self.close_is_detach = false;
         }
         if self.stop_for_save && stop_settled {
             self.stop_for_save = false;
             self.can_close =
                 next.saved.is_some() || next.publication.is_none() && next.failed.is_none();
+            if self.can_close {
+                self.close_is_detach = false;
+            }
         }
         if self.suspend == Some(next.suspended) {
             self.suspend = None;
             self.can_close = true;
+            self.close_is_detach = true;
         }
         e.front |= next.front > before.front;
         e.quit |= next.quit > before.quit;
@@ -461,6 +525,13 @@ impl Client {
             self.open_page_seq = next.open_page_seq;
             e.open_page = next.open_page.clone();
             e.front = true;
+        }
+        if next.open_file_seq > self.open_file_seq {
+            self.open_file_seq = next.open_file_seq;
+            if let Some(path) = next.open_file.clone() {
+                e.open_file = Some(path);
+                e.front = true;
+            }
         }
         if next.focus_watch_seq > self.focus_watch_seq {
             self.focus_watch_seq = next.focus_watch_seq;
@@ -529,6 +600,7 @@ impl Client {
                     self.prompt = false;
                     self.pending = None;
                     self.suspend = None;
+                    self.close_is_detach = false;
                     effects.issue = Some(problem);
                     break;
                 }
@@ -554,6 +626,103 @@ impl Client {
             self.last_options = Some((effective_style, show_menu_bar, reserve_gib, ack_style_seq));
         }
         effects
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct TestParent {
+    parent: transport::Parent,
+    parent_rx: std::sync::mpsc::Receiver<()>,
+    viewer_rx: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(test)]
+impl TestParent {
+    fn send_snapshot(&self, snapshot: &Snapshot) {
+        self.parent.send(snapshot).unwrap();
+        self.viewer_rx
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .unwrap();
+    }
+
+    pub(crate) fn send_live(&self, session: &str) {
+        self.send_snapshot(&Snapshot {
+            session: session.into(),
+            phase: Phase::Live,
+            ..Default::default()
+        });
+    }
+
+    pub(crate) fn send_settled_stop(
+        &self,
+        session: &str,
+        saved: Option<std::path::PathBuf>,
+        stop_ack: u64,
+    ) {
+        self.send_snapshot(&Snapshot {
+            session: session.into(),
+            phase: Phase::Idle,
+            saved,
+            stop_ack,
+            ..Default::default()
+        });
+    }
+
+    pub(crate) fn send_forgotten(&self, ticket: u64) {
+        self.send_snapshot(&Snapshot {
+            phase: Phase::Idle,
+            forgotten: ticket,
+            ..Default::default()
+        });
+    }
+
+    pub(crate) fn send_suspended(&self, ticket: u64) {
+        self.send_snapshot(&Snapshot {
+            phase: Phase::Live,
+            suspended: ticket,
+            ..Default::default()
+        });
+    }
+
+    pub(crate) fn send_open_file(&self, path: &str, seq: u64) {
+        self.send_snapshot(&Snapshot {
+            open_file: Some(path.into()),
+            open_file_seq: seq,
+            front: seq,
+            ..Default::default()
+        });
+    }
+
+    pub(crate) fn collect_commands_until_mark(&self) -> Vec<&'static str> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut names = Vec::new();
+        loop {
+            while let Some(cmd) = self.parent.next().unwrap() {
+                if matches!(cmd, Command::Mark) {
+                    return names;
+                }
+                let name = match cmd {
+                    Command::Start { .. } => "Start",
+                    Command::Stop { .. } => "Stop",
+                    Command::Preferences { .. } => "Preferences",
+                    Command::Suspend { .. } => "Suspend",
+                    Command::Mark => unreachable!(),
+                    Command::MarkAt { .. } => "MarkAt",
+                    Command::RemoveMark { .. } => "RemoveMark",
+                    Command::ClearMarks { .. } => "ClearMarks",
+                    Command::Front => "Front",
+                    Command::Quit => "Quit",
+                    Command::Forget { .. } => "Forget",
+                    Command::CopySaved { .. } => "CopySaved",
+                    Command::ReleasePrevious { .. } => "ReleasePrevious",
+                    Command::SyncWatches { .. } => "SyncWatches",
+                };
+                names.push(name);
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "timed out waiting for Mark sentinel");
+            self.parent_rx.recv_timeout(remaining).unwrap();
+        }
     }
 }
 
@@ -1568,5 +1737,93 @@ mod tests {
             &mut dup,
         );
         assert_eq!(dup.style_changed, None);
+    }
+
+    #[test]
+    fn open_file_seq_delivers_path_once_and_ignores_cleared_payload() {
+        let mut client = Client::new(transport::Viewer::queued_for_test(std::iter::empty()));
+
+        // A sequence bump with open_file = None (after window reap) updates seq without triggering.
+        let mut empty = Effects::default();
+        client.observe(
+            Snapshot {
+                open_file: None,
+                open_file_seq: 1,
+                ..Default::default()
+            },
+            &mut empty,
+        );
+        assert_eq!(empty.open_file, None);
+        assert!(!empty.front);
+
+        // A new open_file_seq delivers the file path and requests front once.
+        let mut first = Effects::default();
+        client.observe(
+            Snapshot {
+                open_file: Some("/tmp/capture.pcapng".into()),
+                open_file_seq: 2,
+                ..Default::default()
+            },
+            &mut first,
+        );
+        assert_eq!(first.open_file.as_deref(), Some("/tmp/capture.pcapng"));
+        assert!(first.front);
+
+        // Duplicate or regressed sequence does not re-open the file.
+        let mut dup = Effects::default();
+        client.observe(
+            Snapshot {
+                open_file: Some("/tmp/capture.pcapng".into()),
+                open_file_seq: 2,
+                ..Default::default()
+            },
+            &mut dup,
+        );
+        assert_eq!(dup.open_file, None);
+        assert!(!dup.front);
+    }
+
+    #[test]
+    fn close_is_detach_distinguishes_suspend_from_user_close_paths() {
+        let mut client = Client::new(transport::Viewer::queued_for_test(std::iter::empty()));
+        let mut fx = Effects::default();
+
+        client.suspend = Some(77);
+        client.observe(
+            Snapshot {
+                phase: Phase::Live,
+                suspended: 77,
+                ..Default::default()
+            },
+            &mut fx,
+        );
+        assert!(client.can_close);
+        assert!(client.close_is_detach);
+
+        client.can_close = false;
+        client.close_ticket = Some(88);
+        client.observe(
+            Snapshot {
+                phase: Phase::Idle,
+                forgotten: 88,
+                ..Default::default()
+            },
+            &mut fx,
+        );
+        assert!(client.can_close);
+        assert!(!client.close_is_detach);
+
+        client.can_close = false;
+        client.close_is_detach = true;
+        client.stop_for_discard = true;
+        client.observe(
+            Snapshot {
+                phase: Phase::Idle,
+                ..Default::default()
+            },
+            &mut fx,
+        );
+        assert!(client.can_close);
+        assert!(!client.close_is_detach);
     }
 }

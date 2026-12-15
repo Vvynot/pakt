@@ -25,6 +25,7 @@ struct Request {
     selected: BTreeMap<F, Vec<V>>,
     advanced: PacketFilterSet,
     replay: Option<(f64, Option<(f64, usize)>)>,
+    lang: crate::i18n::Language,
 }
 impl Request {
     // Range, replay and append changes are coalesced behind a running snapshot.
@@ -55,6 +56,7 @@ impl Published {
         {
             return false;
         }
+        old.lang = current.lang;
         const MAX_PROBE_DELTA: usize = 8_192;
         let Some(delta) = current.revision.appended_frames_since(old.revision) else {
             return false;
@@ -90,6 +92,7 @@ struct LocalPagedFingerprint {
     filter_error_fp: Option<u64>,
     hovering_panel: bool,
     selected_fp: u64,
+    lang: crate::i18n::Language,
 }
 
 fn facets_fingerprint(facets: Option<&[(String, u64, u64)]>) -> Option<u64> {
@@ -150,6 +153,7 @@ fn selected_fingerprint(selected: &BTreeMap<F, Vec<V>>) -> u64 {
 #[derive(Default)]
 struct State {
     generation: Option<u64>,
+    lang: Option<crate::i18n::Language>,
     ui: visual_filter::State,
     selected: BTreeMap<F, Vec<V>>,
     advanced: PacketFilterSet,
@@ -182,6 +186,12 @@ fn visible_pending(state: &mut State, raw_pending: bool, has_snapshot: bool) -> 
     }
 }
 
+impl State {
+    fn effective_lang(&self) -> crate::i18n::Language {
+        self.lang.unwrap_or_else(crate::theme::thread_language)
+    }
+}
+
 fn shared_state(ctx: &egui::Context, generation: u64) -> Arc<Mutex<State>> {
     // Two source lanes retain their own state; a new generation replaces only its lane.
     let id = egui::Id::new(("native-facet-pane", generation & 1));
@@ -189,13 +199,18 @@ fn shared_state(ctx: &egui::Context, generation: u64) -> Arc<Mutex<State>> {
         d.get_temp_mut_or_insert_with(id, || Arc::new(Mutex::new(State::default())))
             .clone()
     });
+    let lang = crate::i18n::current(ctx);
     {
         let mut state = shared.lock().expect("facet pane lock");
         if state.generation != Some(generation) {
             *state = State {
                 generation: Some(generation),
+                lang: Some(lang),
                 ..State::default()
             };
+        } else if state.lang != Some(lang) {
+            state.lang = Some(lang);
+            refresh_selected_rows(&mut state);
         }
     }
     shared
@@ -236,7 +251,7 @@ fn ui_field(f: F) -> Field {
         F::Truncated => Field::Feature,
     }
 }
-fn label(v: &V) -> String {
+fn label(v: &V, lang: crate::i18n::Language) -> String {
     match v {
         V::Address(source::Address::Ip(ip)) => ip.to_string(),
         V::Address(source::Address::Mac(mac)) => mac
@@ -246,16 +261,42 @@ fn label(v: &V) -> String {
             .join(":"),
         V::Port(v) => v.to_string(),
         V::Text(v) => v.clone(),
-        V::Direction(true) => "入站".into(),
-        V::Direction(false) => "出站".into(),
-        V::Length(a, b) if *b == u32::MAX => format!("{a} 字节及以上"),
-        V::Length(a, b) => format!("{a}–{b} 字节"),
+        V::Direction(true) => crate::i18n::t(lang, "Inbound", "入站").into(),
+        V::Direction(false) => crate::i18n::t(lang, "Outbound", "出站").into(),
+        V::Length(a, b) if *b == u32::MAX => {
+            if lang.is_en() {
+                format!("{a}+ bytes")
+            } else {
+                format!("{a} 字节及以上")
+            }
+        }
+        V::Length(a, b) => {
+            if lang.is_en() {
+                format!("{a}–{b} bytes")
+            } else {
+                format!("{a}–{b} 字节")
+            }
+        }
         V::ProcessId(v) => format!("PID {v}"),
-        V::Interface(section, id) => format!("段 {section} · 接口 {id}"),
-        V::LinkType(1) => "以太网（链路类型 1）".into(),
-        V::LinkType(v) => format!("链路类型 {v}"),
-        V::Truncated(true) => "已截断".into(),
-        V::Truncated(false) => "未截断".into(),
+        V::Interface(section, id) => {
+            if lang.is_en() {
+                format!("Section {section} · Interface {id}")
+            } else {
+                format!("段 {section} · 接口 {id}")
+            }
+        }
+        V::LinkType(1) => {
+            crate::i18n::t(lang, "Ethernet (LinkType 1)", "以太网（链路类型 1）").into()
+        }
+        V::LinkType(v) => {
+            if lang.is_en() {
+                format!("LinkType {v}")
+            } else {
+                format!("链路类型 {v}")
+            }
+        }
+        V::Truncated(true) => crate::i18n::t(lang, "Truncated", "已截断").into(),
+        V::Truncated(false) => crate::i18n::t(lang, "Not truncated", "未截断").into(),
     }
 }
 fn predicate_to_facet(predicate: &source::packet_filter::FilterPredicate) -> Option<(F, V)> {
@@ -416,10 +457,10 @@ fn selection_token(field: F, value: &V) -> String {
     format!("{field:?}:{value:?}")
 }
 
-fn selected_row(token: String, value: &V) -> OptionRow {
+fn selected_row(token: String, value: &V, lang: crate::i18n::Language) -> OptionRow {
     OptionRow {
         value: token,
-        label: label(value),
+        label: label(value, lang),
         base_bytes: 0,
         matching_frames: 0,
         selected: true,
@@ -428,13 +469,23 @@ fn selected_row(token: String, value: &V) -> OptionRow {
 }
 
 fn refresh_selected_rows(state: &mut State) {
+    let lang = state.effective_lang();
     for (&field, values) in &state.selected {
         let rows = state.model.fields.entry(ui_field(field)).or_default();
         for value in values {
             let token = selection_token(field, value);
-            if !rows.iter().any(|row| row.value == token) {
-                rows.push(selected_row(token.clone(), value));
+            if let Some(existing) = rows.iter_mut().find(|row| row.value == token) {
+                existing.label = label(value, lang);
+            } else {
+                rows.push(selected_row(token.clone(), value, lang));
                 state.values.insert(token, (field, value.clone()));
+            }
+        }
+    }
+    for rows in state.model.fields.values_mut() {
+        for row in rows {
+            if let Some((_, value)) = state.values.get(&row.value) {
+                row.label = label(value, lang);
             }
         }
     }
@@ -1059,6 +1110,7 @@ pub(crate) struct Outcome {
 }
 
 fn install_snapshot(state: &mut State, snapshot: FacetSnapshot) {
+    let lang = state.effective_lang();
     let preserve_order = state.ui.interacting_options;
     let prior_order: HashMap<Field, Vec<String>> = state
         .model
@@ -1085,7 +1137,7 @@ fn install_snapshot(state: &mut State, snapshot: FacetSnapshot) {
                 .or_default()
                 .push(OptionRow {
                     value: token,
-                    label: label(&row.value),
+                    label: label(&row.value, lang),
                     base_bytes: row.count.captured_bytes,
                     matching_frames: row.count.conditional_frames,
                     selected,
@@ -1235,6 +1287,7 @@ fn show_replay_panel(
         selected,
         advanced,
         replay,
+        lang: crate::i18n::current(ui.ctx()),
     };
     step_facets(ui.ctx(), &mut state, session, request, defer_work);
     render_panel(ui, &mut state, track_filter)
@@ -1248,6 +1301,10 @@ fn step_facets(
     defer_work: bool,
 ) {
     use std::time::{Duration, Instant};
+    if state.lang != Some(request.lang) {
+        state.lang = Some(request.lang);
+        refresh_selected_rows(state);
+    }
     if let source::session_worker::PageScope::Custom(id) = request.query.scope {
         // Recording length alone cannot tell whether a new or edited rule
         // has been indexed. Never commit an empty table for an absent series.
@@ -1468,6 +1525,7 @@ pub(super) fn show_active_filter_banner_with_options<'host>(
 }
 
 fn inline_model(state: &State) -> Model {
+    let lang = state.effective_lang();
     let mut model = Model {
         advanced: state.advanced.clone(),
         ..Model::default()
@@ -1477,7 +1535,7 @@ fn inline_model(state: &State) -> Model {
         rows.extend(
             values
                 .iter()
-                .map(|value| selected_row(selection_token(field, value), value)),
+                .map(|value| selected_row(selection_token(field, value), value, lang)),
         );
     }
     model
@@ -1816,6 +1874,7 @@ fn show_local_paged_panel(
         filter_error_fp: str_fingerprint(paged.filter_error),
         hovering_panel,
         selected_fp: selected_fingerprint(&state.selected),
+        lang: crate::i18n::current(ui.ctx()),
     };
     let analytics_matches = match paged.analytics {
         Some(incoming) => state.model.paged_analytics.as_ref() == Some(incoming),
@@ -1939,8 +1998,20 @@ fn show_local_paged_panel(
             ui,
             "paged-facet-query",
             &crate::theme::UiIssue {
-                title: "无法查询当前分页范围".into(),
-                guidance: Some("如果筛选条件不受分页模式支持，请调整筛选后重试。".into()),
+                title: crate::i18n::tr(
+                    ui.ctx(),
+                    "Unable to query current paged range",
+                    "无法查询当前分页范围",
+                )
+                .into(),
+                guidance: Some(
+                    crate::i18n::tr(
+                        ui.ctx(),
+                        "If a filter condition is not supported in paged mode, adjust the filter and try again.",
+                        "如果筛选条件不受分页模式支持，请调整筛选后重试。",
+                    )
+                    .into(),
+                ),
                 technical_detail: Some(error.to_owned()),
             },
             None,
@@ -2120,6 +2191,7 @@ mod tests {
             selected: BTreeMap::new(),
             advanced: PacketFilterSet::default(),
             replay: None,
+            lang: crate::i18n::current(&ctx),
         };
         // Changing a rule does not append packets or change the session revision.
         for (generation, name, expected) in [(1, "verge-mihomo", 1), (2, "absent", 0)] {
@@ -2154,6 +2226,7 @@ mod tests {
             selected: BTreeMap::new(),
             advanced: PacketFilterSet::default(),
             replay: Some((2.0, Some((2.0, 2)))),
+            lang: crate::i18n::current(&ctx),
         };
         let append = |session: &mut source::Session, tick| {
             let data = session.raw(0).unwrap();
@@ -3268,5 +3341,77 @@ mod tests {
         let state = shared.lock().unwrap();
         assert_eq!(state.local_paged_rebuilds, 3);
         assert_eq!(state.model.fields[&Field::Protocol][0].label, "UDP");
+    }
+
+    #[test]
+    fn facet_labels_and_selected_rows_retranslate_live_between_en_and_zh() {
+        use crate::i18n::Language;
+        use protocol_analyzer_core::PacketDirection;
+
+        struct ThreadLangReset;
+        impl Drop for ThreadLangReset {
+            fn drop(&mut self) {
+                crate::theme::sync_thread_language(&egui::Context::default());
+            }
+        }
+        let _reset = ThreadLangReset;
+
+        assert_eq!(label(&V::Direction(true), Language::En), "Inbound");
+        assert_eq!(label(&V::Direction(false), Language::En), "Outbound");
+        assert_eq!(label(&V::Length(64, 1500), Language::En), "64–1500 bytes");
+        assert_eq!(label(&V::Length(1501, u32::MAX), Language::En), "1501+ bytes");
+        assert_eq!(
+            label(&V::Interface(0, 2), Language::En),
+            "Section 0 · Interface 2"
+        );
+        assert_eq!(
+            label(&V::LinkType(1), Language::En),
+            "Ethernet (LinkType 1)"
+        );
+        assert_eq!(label(&V::LinkType(101), Language::En), "LinkType 101");
+        assert_eq!(label(&V::Truncated(true), Language::En), "Truncated");
+        assert_eq!(label(&V::Truncated(false), Language::En), "Not truncated");
+
+        let ctx = egui::Context::default();
+        crate::i18n::set(&ctx, Language::En);
+        let filter = PacketFilterSet::new(
+            FilterMode::All,
+            vec![
+                FilterCondition {
+                    relation: FilterRelation::Is,
+                    predicate: FilterPredicate::Direction(PacketDirection::Inbound),
+                },
+                FilterCondition {
+                    relation: FilterRelation::Is,
+                    predicate: FilterPredicate::Truncated(true),
+                },
+            ],
+        )
+        .unwrap();
+        sync_packet_filter(&ctx, 88, &filter);
+        {
+            let shared = shared_state(&ctx, 88);
+            let state = shared.lock().unwrap();
+            assert_eq!(state.model.fields[&Field::Direction][0].label, "Inbound");
+            assert_eq!(state.model.fields[&Field::Feature][0].label, "Truncated");
+        }
+
+        // Switch live to ZhCn -> existing selected rows retranslate immediately.
+        crate::i18n::set(&ctx, Language::ZhCn);
+        {
+            let shared = shared_state(&ctx, 88);
+            let state = shared.lock().unwrap();
+            assert_eq!(state.model.fields[&Field::Direction][0].label, "入站");
+            assert_eq!(state.model.fields[&Field::Feature][0].label, "已截断");
+        }
+
+        // Switch back to En -> existing selected rows retranslate back to English.
+        crate::i18n::set(&ctx, Language::En);
+        {
+            let shared = shared_state(&ctx, 88);
+            let state = shared.lock().unwrap();
+            assert_eq!(state.model.fields[&Field::Direction][0].label, "Inbound");
+            assert_eq!(state.model.fields[&Field::Feature][0].label, "Truncated");
+        }
     }
 }

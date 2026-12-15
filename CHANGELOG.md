@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.15] - 2026-12-15
+
+Windows native system tray & Quick Monitor flyout overhaul, macOS startup deadlock fix, timeline/multi-track hierarchy refinement, and workbench stability release (**Build 135**).
+
+### Added
+
+- **Windows Native Fluent Quick Monitor Flyout (`tray_windows.rs`)**
+  - Single left-click on the bottom-right system tray icon now opens a zero-dependency, double-buffered Win32/GDI + DWM Quick Monitor flyout anchored cleanly above the taskbar (`MonitorFromPoint` + `rcWork` multi-monitor clamping, `PerMonitorV2` dynamic `GetDpiForWindow` scaling, Windows 11 `DWMWCP_ROUND` rounded corners & shadow, and blur-toggle debounce).
+  - Displays live status pill, real-time throughput (`B/s`–`GB/s`), packet rate (`pkt/s`), total frame counter, 28-sample rolling sparkline, fixed-position **Start / Stop Capture**, **Open Workbench**, **Settings…**, and **Quit Pakt** actions in English & Chinese.
+  - Double-clicking the tray icon restores the main workbench immediately; right-clicking opens the full native Win32 context menu.
+
+### Fixed
+
+- **Windows Elevated System Tray Clicks Blocked by UIPI (`tray_windows.rs`, `platform_window.rs`)**
+  - Whitelisted `WM_TRAY_CALLBACK` (`WM_APP + 1`), `WM_COMMAND`, `WM_CONTEXTMENU`, `WM_NULL`, and `TaskbarCreated` via `ChangeWindowMessageFilterEx` (`MSGFLT_ALLOW`) so clicks from Medium-IL `explorer.exe` are no longer silently dropped by Windows UIPI when `Pakt.exe` runs elevated (`requireAdministrator`).
+  - Added self-healing `NIM_ADD` retry timer (500 ms, up to 24 attempts) to recover automatically if the UAC Secure Desktop transition delays tray registration.
+  - Upgraded `platform_window::win32::bring_to_front()` with `AttachThreadInput`, `HWND_TOPMOST`/`HWND_NOTOPMOST` Z-order pulse, `AllowSetForegroundWindow` handoff while the tray thread holds focus, and `WM_NULL`/`WM_PAINT` wakeup, plus Frame-1 `MAIN_HWND` registration.
+- **macOS Launch Hang, Viewport Resilience & Security Hardening**
+  - Eliminated the macOS AccessKit Frame-1 self-deadlock on startup (`source_bar.rs`, lock-free `AtomicU8` in `i18n.rs`), made `RemoteIndex::reset_bridge()` non-blocking, prevented timeline hover HUD clamp panics, and recovered cleanly from benign cancellation across `viewport_provider`, `paged_review`, `paged_topology`, and `viewport_catalog`.
+  - Tightened Windows remote agent state-directory DACL to owner-only permissions with symlink/junction rejection, added `Ctrl-C` handling and O(1) streaming to `pakt-cli`, and restored Finder `.pcap`/`.pcapng` open forwarding.
+- **Timeline Lens Alignment, Text-Scale Atlas & Scroll Bounds**
+  - Unified timeline hover-lens bin grids (`aligned_timeline_grid`) and separated `veil_slot` from `curve_slot` in `topology_lens.rs` to eliminate right-edge stray color artifacts.
+  - Fixed garbled glyph UVs when toggling UI text scale (`90%–130%`) by caching elided text rather than stale `Arc<Galley>` instances and invalidating stream caches on font-atlas/DPI changes.
+  - Fixed collapsible `More Nodes` list height in the Topology view popover and eliminated edge-clipped live timestamps (`streaming_follow` fade-out margin).
+
+### Changed
+
+- **Unified Workbench Hierarchy, Typography & Multi-Track Drawer**
+  - Simplified lower-half view controls: merged `[App | IP | Port]` into `View · App ⌄`, removed duplicate protocol filters from `View`, tucked `Compare…` into `View`, and collapsed `Packets` and `Connections & Diagnostics` toolbars while keeping every control on a unified Tier-1 (`28pt`) / Tier-2 (`24pt`) height and font scale.
+  - Rebuilt the upper-half Timeline toolbar and Multi-Track drawer with hairline zone dividers, a unified Zoom + Window Duration capsule, a split Bookmark button (`[Bookmark | ⌄]` with instant left-click mark & dropdown/right-click menu), a right-aligned unified Protocol Legend (`TCP / UDP / ICMP / ICMPv6 / ARP`), and a calm single-row Multi-Track header with viewport-clamped bilingual Track Manager and accent rails.
+
 ## [0.21.14] - 2026-12-15
 
 Major stability, cross-platform ergonomics, remote reliability, and visual craft update (**Build 134**).
@@ -69,6 +100,7 @@ Initial public open-source release of **Pakt** under dual `MIT OR Apache-2.0` li
 - **Cross-Platform CI, Release & Website Automation**
   - 3-OS GitHub Actions CI matrix (`macos-latest`, `ubuntu-latest`, `windows-latest`) enforcing `-D warnings`, packaging verification, and automated GitHub Releases with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/Vvynot/pakt/compare/v0.21.14...HEAD
+[Unreleased]: https://github.com/Vvynot/pakt/compare/v0.21.15...HEAD
+[0.21.15]: https://github.com/Vvynot/pakt/compare/v0.21.14...v0.21.15
 [0.21.14]: https://github.com/Vvynot/pakt/compare/v0.21.13...v0.21.14
 [0.21.13]: https://github.com/Vvynot/pakt/releases/tag/v0.21.13

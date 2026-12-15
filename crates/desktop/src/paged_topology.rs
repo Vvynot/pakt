@@ -12,6 +12,7 @@ const PAN_ZOOM_DEBOUNCE: Duration = Duration::from_millis(90);
 const STALE_NOTICE_DELAY: Duration = Duration::from_millis(200);
 const REORDER_INTERVAL: Duration = Duration::from_secs(2);
 const TRANSIENT_RETRY_DELAY: Duration = Duration::from_millis(80);
+const MAX_TRANSIENT_RETRIES: u8 = 6;
 
 fn is_transient_topology_error(error: &str) -> bool {
     error.contains("视窗查询已取消")
@@ -22,13 +23,14 @@ fn is_transient_topology_error(error: &str) -> bool {
         || error.contains("SQLite 6:")
         || error.contains("database is locked")
         || error.contains("database table is locked")
+        || error.contains("database is busy")
 }
 
 fn adaptive_refresh_interval(elapsed: Duration) -> Duration {
     crate::swr::adaptive_interval(LIVE_REFRESH, elapsed, 4, LIVE_REFRESH_MAX)
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Key {
     generation: u64,
     source: SourceId,
@@ -107,6 +109,8 @@ pub(super) struct State {
     error: Option<String>,
     next_request: Option<Instant>,
     retry_after: Option<Instant>,
+    transient_retries: u8,
+    transient_retry_key: Option<Key>,
     fetch_started: Option<Instant>,
     last_duration: Duration,
 }
@@ -118,6 +122,8 @@ impl State {
         self.fetch_started = None;
         self.next_request = None;
         self.retry_after = None;
+        self.transient_retries = 0;
+        self.transient_retry_key = None;
         self.worker.shutdown();
     }
 
@@ -175,12 +181,23 @@ impl State {
             self.last_reorder_at = None;
             self.next_request = None;
             self.retry_after = None;
+            self.transient_retries = 0;
+            self.transient_retry_key = None;
             self.fetch_started = None;
             self.last_duration = Duration::ZERO;
             self.debounce = None;
             self.stale = false;
             self.stale_notice.clear();
             self.preview = false;
+        }
+        if self
+            .transient_retry_key
+            .as_ref()
+            .is_some_and(|prior| *prior != *key && !(live && prior.compatible(key)))
+        {
+            self.transient_retries = 0;
+            self.transient_retry_key = None;
+            self.retry_after = None;
         }
         if self
             .running
@@ -190,6 +207,9 @@ impl State {
             self.running = None;
             self.fetch_started = None;
             self.next_request = None;
+            self.transient_retries = 0;
+            self.transient_retry_key = None;
+            self.retry_after = None;
         }
         // Only surface "更新中…" (and block clicks) on the same generation/source
         // after >200ms so fast pan/zoom/filter updates never flash or swallow clicks.
@@ -268,6 +288,42 @@ impl State {
         }
         hovering || hold
     }
+
+    fn record_query_error(
+        &mut self,
+        ctx: &egui::Context,
+        completed: Key,
+        error: String,
+        live: bool,
+        completed_at: Instant,
+    ) {
+        if is_transient_topology_error(&error) {
+            let same_retry_scope = self
+                .transient_retry_key
+                .as_ref()
+                .is_some_and(|prior| *prior == completed || (live && prior.compatible(&completed)));
+            if !same_retry_scope {
+                self.transient_retries = 0;
+            }
+            if self.transient_retries < MAX_TRANSIENT_RETRIES {
+                // Do not permanently cache a benign cancellation or SQLITE_BUSY error;
+                // schedule a bounded retry while keeping the prior valid graph intact.
+                self.transient_retries = self.transient_retries.saturating_add(1);
+                self.transient_retry_key = Some(completed);
+                let delay = TRANSIENT_RETRY_DELAY * u32::from(self.transient_retries);
+                self.retry_after = Some(completed_at + delay);
+                ctx.request_repaint_after(delay);
+                return;
+            }
+        }
+        self.error = Some(error);
+        self.retry_after = None;
+        self.transient_retries = 0;
+        self.transient_retry_key = None;
+        self.next_request =
+            live.then_some(completed_at + adaptive_refresh_interval(self.last_duration));
+        self.last = Some(completed);
+    }
 }
 
 impl Analyzer {
@@ -306,13 +362,18 @@ impl Analyzer {
         let section = provider.local_section();
         let origin = i128::from(provider.bounds.first_ns);
         let to_ns = |t: f64| origin.saturating_add((t * 1_000_000_000.0).round() as i128);
-        let grid = plot_ui::stable_grid(self.view, topology_ui::SPARKLINE_BINS);
-        let mut edges_ns = Vec::with_capacity(grid.bins + 1);
-        for i in 0..=grid.bins {
-            let ns = to_ns(grid.edge(i));
-            let min = edges_ns.last().map_or(ns, |v: &i128| v.saturating_add(1));
-            edges_ns.push(ns.max(min));
-        }
+        let (grid, edges_ns) = if let Some(aligned) = provider.aligned_timeline_grid(self.view) {
+            aligned
+        } else {
+            let grid = plot_ui::stable_grid(self.view, topology_ui::SPARKLINE_BINS);
+            let mut edges_ns = Vec::with_capacity(grid.bins + 1);
+            for i in 0..=grid.bins {
+                let ns = to_ns(grid.edge(i));
+                let min = edges_ns.last().map_or(ns, |v: &i128| v.saturating_add(1));
+                edges_ns.push(ns.max(min));
+            }
+            (grid, edges_ns)
+        };
         let through = self.replay_active.then(|| {
             provider
                 .exact_step()
@@ -421,24 +482,14 @@ impl Analyzer {
                     state.last_data_end_ns = Some(data_end_ns);
                     state.error = None;
                     state.retry_after = None;
+                    state.transient_retries = 0;
+                    state.transient_retry_key = None;
                     state.next_request = live
                         .then_some(completed_at + adaptive_refresh_interval(state.last_duration));
                     state.last = Some(completed);
                 }
                 Err(error) => {
-                    if is_transient_topology_error(&error) {
-                        // Do not permanently cache a benign cancellation or SQLITE_BUSY error;
-                        // schedule a short retry while keeping the prior valid graph intact.
-                        state.retry_after = Some(completed_at + TRANSIENT_RETRY_DELAY);
-                        ctx.request_repaint_after(TRANSIENT_RETRY_DELAY);
-                    } else {
-                        state.error = Some(error);
-                        state.retry_after = None;
-                        state.next_request = live.then_some(
-                            completed_at + adaptive_refresh_interval(state.last_duration),
-                        );
-                        state.last = Some(completed);
-                    }
+                    state.record_query_error(ctx, completed, error, live, completed_at);
                 }
             }
         }
@@ -816,5 +867,63 @@ mod tests {
             );
         }
         assert!(!is_transient_topology_error("SQLite 1: no such table"));
+    }
+
+    #[test]
+    fn transient_topology_retries_are_capped_and_reset_on_scope_change() {
+        let ctx = egui::Context::default();
+        let original = key();
+        let now = Instant::now();
+        let mut state = State::default();
+
+        // Transient errors retry up to MAX_TRANSIENT_RETRIES without latching an error.
+        for attempt in 1..=MAX_TRANSIENT_RETRIES {
+            state.record_query_error(
+                &ctx,
+                original.clone(),
+                "SQLite 5: database is locked".into(),
+                false,
+                now,
+            );
+            assert!(state.error.is_none());
+            assert_eq!(state.transient_retries, attempt);
+            assert_eq!(
+                state.retry_after,
+                Some(now + TRANSIENT_RETRY_DELAY * u32::from(attempt))
+            );
+            assert!(state.last.is_none());
+        }
+
+        // Next transient error on the same scope exhausts the cap and latches the error.
+        state.record_query_error(
+            &ctx,
+            original.clone(),
+            "SQLite 5: database is locked".into(),
+            false,
+            now,
+        );
+        assert_eq!(state.error.as_deref(), Some("SQLite 5: database is locked"));
+        assert!(state.retry_after.is_none());
+        assert_eq!(state.transient_retries, 0);
+        assert!(state.transient_retry_key.is_none());
+        assert_eq!(state.last.as_ref(), Some(&original));
+
+        // Scope change resets in-flight transient retry budget for the new query.
+        let mut other = original.clone();
+        other.map.mode = Mode::Ip;
+        state.error = None;
+        state.record_query_error(
+            &ctx,
+            original.clone(),
+            "视窗查询已取消".into(),
+            false,
+            now,
+        );
+        assert_eq!(state.transient_retries, 1);
+        assert!(state.retry_after.is_some());
+        state.prepare_at(&ctx, &other, false, now);
+        assert_eq!(state.transient_retries, 0);
+        assert!(state.transient_retry_key.is_none());
+        assert!(state.retry_after.is_none());
     }
 }

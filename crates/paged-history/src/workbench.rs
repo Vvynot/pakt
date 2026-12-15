@@ -210,47 +210,40 @@ impl LocalHistory {
     ) -> Result<OpenCachedResult> {
         progress.check()?;
         if let Some(root) = cache_root {
-            if let Ok(opened) = cache::open_with_progress(input, root, policy, progress) {
-                progress.check()?;
-                return Ok(OpenCachedResult {
-                    history: Self {
-                        history: opened.history,
-                        external: None,
-                        active: None,
-                        _scratch: None,
-                    },
-                    outcome: opened.outcome,
-                    store_dir: opened.store_dir,
-                });
+            match cache::open_with_progress(input, root, policy, progress) {
+                Ok(opened) => {
+                    progress.check()?;
+                    return Ok(OpenCachedResult {
+                        history: Self {
+                            history: opened.history,
+                            external: None,
+                            active: None,
+                            _scratch: None,
+                        },
+                        outcome: opened.outcome,
+                        store_dir: opened.store_dir,
+                    });
+                }
+                Err(cache::CacheOpenError::Fatal(err)) => return Err(err),
+                Err(cache::CacheOpenError::CacheFallback(_)) => {}
             }
         }
 
         // Scratch fallback when persistent cache is disabled or unavailable.
         // A cancellation must never restart the same import in scratch.
         progress.check()?;
-        static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
-        let scratch_dir = std::env::temp_dir().join(format!(
-            "pa-paged-history-scratch-{}-{}",
-            std::process::id(),
-            SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        if let Err(err) = import::capture_offsets_with_progress(input, &scratch_dir, progress) {
-            let _ = fs::remove_dir_all(&scratch_dir);
-            return Err(err);
-        }
-        let history = match History::open(&scratch_dir) {
-            Ok(h) => h,
-            Err(err) => {
-                let _ = fs::remove_dir_all(&scratch_dir);
-                return Err(err);
-            }
-        };
+        let scratch_dir = reserve_scratch_dir(&std::env::temp_dir())?;
+        // Only remove the scratch directory because this call exclusively created it.
+        let scratch_guard = ScratchGuard(scratch_dir.clone());
+        import::capture_offsets_in_existing_dir_with_progress(input, &scratch_dir, progress)
+            .map_err(import::unwrap_source_error)?;
+        let history = History::open(&scratch_dir)?;
         Ok(OpenCachedResult {
             history: Self {
                 history,
                 external: None,
                 active: None,
-                _scratch: Some(ScratchGuard(scratch_dir.clone())),
+                _scratch: Some(scratch_guard),
             },
             outcome: CacheOutcome::ScratchFallback,
             store_dir: scratch_dir,
@@ -611,4 +604,183 @@ fn id_from_public(id: u64) -> Result<i64> {
     Ok(i64::try_from(
         id.checked_sub(1).ok_or("invalid frame number")?,
     )?)
+}
+
+fn next_scratch_token(pid: u32, seq: u64, attempt: u64, base: &Path) -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let stack_addr = (&attempt as *const u64 as usize) as u64;
+    let base_addr = (base.as_os_str().as_encoded_bytes().as_ptr() as usize) as u64;
+    let mut x = (nanos as u64)
+        ^ ((nanos >> 64) as u64).rotate_left(17)
+        ^ u64::from(pid).rotate_left(32)
+        ^ seq.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ attempt.wrapping_mul(0xbf58_476d_1ce4_e5b9)
+        ^ stack_addr.rotate_left(7)
+        ^ base_addr.rotate_left(23);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+fn reserve_scratch_dir_with(
+    base: &Path,
+    mut make_name: impl FnMut(u64) -> String,
+) -> std::io::Result<PathBuf> {
+    const MAX_ATTEMPTS: u64 = 64;
+    for attempt in 0..MAX_ATTEMPTS {
+        let candidate = base.join(make_name(attempt));
+        match crate::platform::create_private_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not reserve a unique scratch directory",
+    ))
+}
+
+fn reserve_scratch_dir(base: &Path) -> std::io::Result<PathBuf> {
+    static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    reserve_scratch_dir_with(base, |attempt| {
+        let seq = SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed);
+        let token = next_scratch_token(pid, seq, attempt, base);
+        format!("pa-paged-history-scratch-{pid}-{token:016x}-{seq}")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_with_progress_does_not_swallow_input_errors_and_falls_back_on_cache_errors() {
+        let base = reserve_scratch_dir(&std::env::temp_dir()).unwrap();
+        let cache_root = base.join("cache");
+        let missing = base.join("does-not-exist.pcap");
+        let corrupt = base.join("corrupt.pcap");
+        fs::write(&corrupt, b"not a valid pcap or pcapng file at all").unwrap();
+
+        // Missing file must return a fatal NotFound error directly (never scratch fallback).
+        let missing_err = match cache::open_with_progress(
+            &missing,
+            &cache_root,
+            CachePolicy::default(),
+            &import::ImportControl::default(),
+        ) {
+            Ok(_) => panic!("missing input must fail"),
+            Err(cache::CacheOpenError::Fatal(err)) => err,
+            Err(cache::CacheOpenError::CacheFallback(err)) => {
+                panic!("missing input must not trigger scratch fallback: {err}")
+            }
+        };
+        assert!(
+            missing_err
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+            "expected io::ErrorKind::NotFound, got {missing_err}"
+        );
+        let public_missing =
+            LocalHistory::open_or_import_cached(&missing, Some(&cache_root), CachePolicy::default())
+                .err()
+                .expect("missing input must fail");
+        assert!(
+            public_missing
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+            "expected NotFound directly from open_or_import_cached, got {public_missing}"
+        );
+
+        // Corrupt file must fail as Fatal (FileStreamError) without a second scratch import.
+        let corrupt_err = match cache::open_with_progress(
+            &corrupt,
+            &cache_root,
+            CachePolicy::default(),
+            &import::ImportControl::default(),
+        ) {
+            Ok(_) => panic!("corrupt input must fail"),
+            Err(cache::CacheOpenError::Fatal(err)) => err,
+            Err(cache::CacheOpenError::CacheFallback(err)) => {
+                panic!("corrupt input must not trigger scratch fallback: {err}")
+            }
+        };
+        assert!(
+            corrupt_err.is::<protocol_analyzer_core::FileStreamError>(),
+            "expected FileStreamError, got {corrupt_err}"
+        );
+        let public_corrupt =
+            LocalHistory::open_or_import_cached(&corrupt, Some(&cache_root), CachePolicy::default())
+                .err()
+                .expect("corrupt input must fail");
+        assert!(
+            public_corrupt.is::<protocol_analyzer_core::FileStreamError>(),
+            "expected FileStreamError directly from open_or_import_cached, got {public_corrupt}"
+        );
+
+        // Valid input exceeding max_source_bytes or targeting an invalid cache root MUST fall back to scratch.
+        let valid = base.join("valid.pcap");
+        fs::write(&valid, include_bytes!("../../../fixtures/demo_traffic.pcap")).unwrap();
+
+        let tiny_policy = CachePolicy {
+            max_source_bytes: 16,
+            ..CachePolicy::default()
+        };
+        let oversized =
+            LocalHistory::open_or_import_cached(&valid, Some(&cache_root), tiny_policy).unwrap();
+        assert_eq!(oversized.outcome, CacheOutcome::ScratchFallback);
+        let oversized_dir = oversized.store_dir.clone();
+        assert!(oversized_dir.exists());
+        drop(oversized);
+        assert!(!oversized_dir.exists());
+
+        // Cache root pointing to a regular file is a cache-infrastructure failure -> scratch fallback.
+        let file_as_cache_root = base.join("not-a-dir");
+        fs::write(&file_as_cache_root, b"occupied").unwrap();
+        let fallback = LocalHistory::open_or_import_cached(
+            &valid,
+            Some(&file_as_cache_root),
+            CachePolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(fallback.outcome, CacheOutcome::ScratchFallback);
+        let fallback_dir = fallback.store_dir.clone();
+        assert!(fallback_dir.exists());
+        drop(fallback);
+        assert!(!fallback_dir.exists());
+        assert_eq!(fs::read(&file_as_cache_root).unwrap(), b"occupied");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn scratch_dir_reservation_retries_collisions_and_never_removes_preexisting_dirs() {
+        let base = reserve_scratch_dir(&std::env::temp_dir()).unwrap();
+
+        // Consecutive reservations produce distinct randomized names.
+        let first = reserve_scratch_dir(&base).unwrap();
+        let second = reserve_scratch_dir(&base).unwrap();
+        assert_ne!(first, second);
+        assert!(first.is_dir() && second.is_dir());
+
+        // Pre-existing directories on early attempts are preserved while retry picks a free name.
+        let pre = base.join("occupied-0");
+        crate::platform::create_private_dir(&pre).unwrap();
+        fs::write(pre.join("keep.txt"), b"important").unwrap();
+        let reserved = reserve_scratch_dir_with(&base, |attempt| format!("occupied-{attempt}"))
+            .unwrap();
+        assert_eq!(reserved, base.join("occupied-1"));
+        assert_eq!(fs::read(pre.join("keep.txt")).unwrap(), b"important");
+
+        // Exhausting all 64 attempts returns AlreadyExists and leaves the pre-existing dir intact.
+        let exhausted = reserve_scratch_dir_with(&base, |_| "occupied-0".to_owned()).unwrap_err();
+        assert_eq!(exhausted.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(pre.join("keep.txt")).unwrap(), b"important");
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

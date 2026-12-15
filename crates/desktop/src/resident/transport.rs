@@ -236,6 +236,15 @@ mod tests {
 
     #[test]
     fn older_publications_and_resume_points_have_safe_defaults() {
+        let legacy_snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+            "session": "", "interface": "", "request": 0, "phase": "Idle",
+            "publication": null, "markers": [], "failed": null, "saved": null,
+            "save_error": null, "warn": null, "suspended": 0, "forgotten": 0,
+            "resume": null, "front": 0, "minute": 0, "quit": 0
+        }))
+        .unwrap();
+        assert_eq!(legacy_snapshot.open_file, None);
+        assert_eq!(legacy_snapshot.open_file_seq, 0);
         let publication: super::super::Publication = serde_json::from_value(serde_json::json!({
             "location": {"scratch": "index", "original": "capture", "dir_id": [0,1], "file_id": [0,2]},
             "frames": 1, "bytes": 128, "sections": [], "sealed": false

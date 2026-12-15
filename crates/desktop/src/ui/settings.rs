@@ -34,8 +34,8 @@ pub(super) fn show_window(
         return;
     }
     let screen = ctx.screen_rect();
-    let width = (screen.width() - 64.0).clamp(220.0, 560.0);
-    let page_height = (screen.height() - 144.0).clamp(160.0, 500.0);
+    let width = (screen.width() - 48.0).clamp(220.0, 580.0);
+    let page_height = (screen.height() - 136.0).clamp(160.0, 520.0);
     let topic_id = Id::new("settings-topic");
     let mut topic = ctx
         .data(|data| data.get_temp::<Topic>(topic_id))
@@ -67,10 +67,9 @@ pub(super) fn show_window(
             ui.add_space(6.0);
             egui::ScrollArea::vertical()
                 .id_salt(("settings-page", topic))
-                .auto_shrink([false, false])
+                .auto_shrink([false, true])
                 .max_height(page_height)
                 .show(ui, |ui| {
-                    ui.set_min_height(page_height);
                     ui.spacing_mut().item_spacing.y = 6.0;
                     contents(ui, topic);
                     // The navigation and scroller share a window layer. Scroll only for
@@ -113,6 +112,112 @@ fn row_divider(ui: &mut egui::Ui) {
     ui.add_space(3.0);
 }
 
+#[derive(Clone)]
+enum RemoteFeedback {
+    Inline(String, bool),
+    SaveFailed(String),
+}
+
+#[derive(Clone)]
+struct RemoteDraft {
+    synced_store: crate::remote::config::RemoteConfigStore,
+    editing_id: String,
+    tag: String,
+    host: String,
+    port_text: String,
+    agent_bin: String,
+    state_dir: String,
+    ssh_identity: String,
+    strict_host_key: bool,
+    auto_connect: bool,
+    live_tail_frames: u64,
+    service_start_command: String,
+    feedback: Option<RemoteFeedback>,
+}
+
+impl RemoteDraft {
+    fn from_store(
+        store: &crate::remote::config::RemoteConfigStore,
+        editing_id: Option<&str>,
+    ) -> Self {
+        let profile = editing_id
+            .and_then(|id| store.profile(id))
+            .unwrap_or_else(|| store.active());
+        let cfg = &profile.config;
+        Self {
+            synced_store: store.clone(),
+            editing_id: profile.id.clone(),
+            tag: if cfg.host.is_empty()
+                && (profile.tag == "默认主机" || profile.tag == "Default Host")
+            {
+                String::new()
+            } else {
+                profile.tag.clone()
+            },
+            host: cfg.host.clone(),
+            port_text: cfg.port.map_or_else(String::new, |p| p.to_string()),
+            agent_bin: cfg.agent_bin.clone(),
+            state_dir: cfg.state_dir.clone(),
+            ssh_identity: cfg.ssh_identity.clone(),
+            strict_host_key: cfg.strict_host_key,
+            auto_connect: cfg.auto_connect,
+            live_tail_frames: cfg.live_tail_frames,
+            service_start_command: cfg.service_start_command.clone(),
+            feedback: None,
+        }
+    }
+
+    fn parse(
+        &self,
+        lang: crate::i18n::Language,
+    ) -> Result<crate::remote::config::RemoteHostProfile, String> {
+        use crate::remote::config::{normalize_tag, RemoteConfig, RemoteHostProfile};
+        let port_trimmed = self.port_text.trim();
+        let port = if port_trimmed.is_empty() {
+            None
+        } else {
+            let port_err = crate::i18n::t(
+                lang,
+                "SSH port must be an integer between 1 and 65535",
+                "SSH 端口必须为 1–65535 的整数",
+            );
+            let parsed = port_trimmed
+                .parse::<u16>()
+                .map_err(|_| port_err.to_owned())?;
+            if parsed == 0 {
+                return Err(port_err.to_owned());
+            }
+            Some(parsed)
+        };
+        let cfg = RemoteConfig {
+            host: self.host.clone(),
+            port,
+            agent_bin: self.agent_bin.clone(),
+            state_dir: self.state_dir.clone(),
+            strict_host_key: self.strict_host_key,
+            auto_connect: self.auto_connect,
+            live_tail_frames: self.live_tail_frames,
+            ssh_identity: self.ssh_identity.clone(),
+            service_start_command: self.service_start_command.clone(),
+        }
+        .normalized();
+        cfg.validate()?;
+        let tag = normalize_tag(
+            &self.tag,
+            &cfg.host,
+            crate::i18n::t(lang, "Host", "主机"),
+        );
+        let profile = RemoteHostProfile {
+            id: self.editing_id.clone(),
+            tag,
+            config: cfg,
+        }
+        .normalized();
+        profile.validate()?;
+        Ok(profile)
+    }
+}
+
 impl Analyzer {
     pub(super) fn appearance_settings(&mut self, ui: &mut egui::Ui) {
         let id = Id::new("workbench-preferences");
@@ -151,6 +256,14 @@ impl Analyzer {
                 });
                 if display.language != prev_language {
                     presentation::change(ui.ctx(), |p| p.language = display.language);
+                    ui.ctx().data_mut(|d| {
+                        let draft_id = Id::new("remote-settings-draft");
+                        if let Some(mut draft) = d.get_temp::<RemoteDraft>(draft_id) {
+                            draft.feedback = None;
+                            d.insert_temp(draft_id, draft);
+                        }
+                        d.insert_temp(Id::new("pa-refresh-storage-lang"), true);
+                    });
                     ui.ctx().request_repaint();
                 }
                 row_divider(ui);
@@ -367,8 +480,8 @@ impl Analyzer {
                                 )
                                 .on_hover_text(crate::i18n::tr(
                                     ui.ctx(),
-                                    "Stay resident in the system tray to reopen the workbench or stop capture. Turning this off hides the tray icon and quits the app on idle close.",
-                                    "开启后常驻右下角系统托盘，随时快速打开工作台或停止采集；关闭后隐藏托盘图标，空闲关窗将直接退出应用。",
+                                    "Stay resident in the bottom-right system tray. Click to open the live Quick Monitor flyout, double-click to restore the workbench, or right-click for menu actions. Turning this off hides the tray icon and quits the app on idle close.",
+                                    "开启后常驻右下角系统托盘：单击弹出实时快捷监控浮窗，双击恢复主工作台，右键打开快捷菜单；关闭后隐藏托盘图标，空闲关窗将直接退出应用。",
                                 ));
                             },
                         );
@@ -427,8 +540,9 @@ impl Analyzer {
         if let (Some(state), Some(previous)) = (state, old) {
             if state.value != previous {
                 if state.value.interface_scale != previous.interface_scale {
-                    ui.ctx()
-                        .set_zoom_factor(f32::from(state.value.interface_scale) / 100.0);
+                    let zoom = f32::from(state.value.interface_scale) / 100.0;
+                    ui.ctx().set_zoom_factor(zoom);
+                    ui.ctx().request_repaint();
                 }
                 self.persist_ui_preferences(ui.ctx(), state);
             }
@@ -830,109 +944,11 @@ impl Analyzer {
 
     pub(super) fn remote_settings(&mut self, ui: &mut egui::Ui) {
         use crate::remote::config::{
-            normalize_tag, RemoteConfig, RemoteConfigStore, RemoteHostProfile, DEFAULT_AGENT_BIN,
-            DEFAULT_LIVE_TAIL_FRAMES, DEFAULT_STATE_DIR, MAX_TAG_CHARS,
+            RemoteConfig, DEFAULT_AGENT_BIN, DEFAULT_LIVE_TAIL_FRAMES, DEFAULT_STATE_DIR,
+            MAX_TAG_CHARS,
         };
 
-        #[derive(Clone)]
-        enum RemoteFeedback {
-            Inline(String, bool),
-            SaveFailed(String),
-        }
-
-        #[derive(Clone)]
-        struct RemoteDraft {
-            synced_store: RemoteConfigStore,
-            editing_id: String,
-            tag: String,
-            host: String,
-            port_text: String,
-            agent_bin: String,
-            state_dir: String,
-            ssh_identity: String,
-            strict_host_key: bool,
-            auto_connect: bool,
-            live_tail_frames: u64,
-            service_start_command: String,
-            feedback: Option<RemoteFeedback>,
-        }
-
         let lang = crate::i18n::current(ui.ctx());
-        impl RemoteDraft {
-            fn from_store(store: &RemoteConfigStore, editing_id: Option<&str>) -> Self {
-                let profile = editing_id
-                    .and_then(|id| store.profile(id))
-                    .unwrap_or_else(|| store.active());
-                let cfg = &profile.config;
-                Self {
-                    synced_store: store.clone(),
-                    editing_id: profile.id.clone(),
-                    tag: if cfg.host.is_empty()
-                        && (profile.tag == "默认主机" || profile.tag == "Default Host")
-                    {
-                        String::new()
-                    } else {
-                        profile.tag.clone()
-                    },
-                    host: cfg.host.clone(),
-                    port_text: cfg.port.map_or_else(String::new, |p| p.to_string()),
-                    agent_bin: cfg.agent_bin.clone(),
-                    state_dir: cfg.state_dir.clone(),
-                    ssh_identity: cfg.ssh_identity.clone(),
-                    strict_host_key: cfg.strict_host_key,
-                    auto_connect: cfg.auto_connect,
-                    live_tail_frames: cfg.live_tail_frames,
-                    service_start_command: cfg.service_start_command.clone(),
-                    feedback: None,
-                }
-            }
-
-            fn parse(&self, lang: crate::i18n::Language) -> Result<RemoteHostProfile, String> {
-                let port_trimmed = self.port_text.trim();
-                let port = if port_trimmed.is_empty() {
-                    None
-                } else {
-                    let port_err = crate::i18n::t(
-                        lang,
-                        "SSH port must be an integer between 1 and 65535",
-                        "SSH 端口必须为 1–65535 的整数",
-                    );
-                    let parsed = port_trimmed
-                        .parse::<u16>()
-                        .map_err(|_| port_err.to_owned())?;
-                    if parsed == 0 {
-                        return Err(port_err.to_owned());
-                    }
-                    Some(parsed)
-                };
-                let cfg = RemoteConfig {
-                    host: self.host.clone(),
-                    port,
-                    agent_bin: self.agent_bin.clone(),
-                    state_dir: self.state_dir.clone(),
-                    strict_host_key: self.strict_host_key,
-                    auto_connect: self.auto_connect,
-                    live_tail_frames: self.live_tail_frames,
-                    ssh_identity: self.ssh_identity.clone(),
-                    service_start_command: self.service_start_command.clone(),
-                }
-                .normalized();
-                cfg.validate()?;
-                let tag = normalize_tag(
-                    &self.tag,
-                    &cfg.host,
-                    crate::i18n::t(lang, "Host", "主机"),
-                );
-                let profile = RemoteHostProfile {
-                    id: self.editing_id.clone(),
-                    tag,
-                    config: cfg,
-                }
-                .normalized();
-                profile.validate()?;
-                Ok(profile)
-            }
-        }
 
         let draft_id = Id::new("remote-settings-draft");
         let current_store = self.remote.config_store().clone();
@@ -2458,6 +2474,7 @@ mod tests {
                 "expected English label {expected:?} after switching back; saw: {back_labels:?}"
             );
         }
+        theme::sync_thread_language(&egui::Context::default());
     }
 
     #[test]
@@ -2510,8 +2527,7 @@ mod tests {
             "Replay",
             "Bookmark",
             "Filter",
-            "Compare",
-            "View",
+            "View · App",
             "Sample Traffic",
         ] {
             assert!(
@@ -2568,5 +2584,100 @@ mod tests {
             !live_labels.iter().any(|t| t == "跟随最新"),
             "unexpected Chinese Follow Live label while Language::En is active"
         );
+        theme::sync_thread_language(&egui::Context::default());
+    }
+
+    #[test]
+    fn appearance_settings_defers_zoom_factor_and_refreshes_language_transients() {
+        let ctx = egui::Context::default();
+        let mut style = (*ctx.style()).clone();
+        theme::configure(&mut style);
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        crate::platform::configure_fonts(&cc, &mut style);
+        ctx.set_style(style);
+
+        let mut app = Analyzer::new(&cc);
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                Id::new("workbench-preferences"),
+                WorkbenchPreferenceState {
+                    value: workbench_preferences::WorkbenchPreferences::default(),
+                    writable: false,
+                },
+            );
+            let mut draft = RemoteDraft::from_store(app.remote.config_store(), None);
+            draft.feedback = Some(RemoteFeedback::Inline("Remote settings saved.".into(), false));
+            d.insert_temp(Id::new("remote-settings-draft"), draft);
+        });
+
+        let render = |app: &mut Analyzer, events: Vec<egui::Event>| {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(620.0, 560.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        app.appearance_settings(ui);
+                    });
+                },
+            )
+        };
+        let find_center = |out: &egui::FullOutput, label: &str| {
+            out.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.text() == label => Some(
+                    text.galley
+                        .mesh_bounds
+                        .translate(text.pos.to_vec2())
+                        .center(),
+                ),
+                _ => None,
+            })
+        };
+        let click = |app: &mut Analyzer, pos: egui::Pos2| {
+            let pointer = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let _ = render(app, vec![egui::Event::PointerMoved(pos), pointer(true)]);
+            render(app, vec![pointer(false)])
+        };
+
+        let initial = render(&mut app, vec![]);
+        let scale_pos = find_center(&initial, "120%").expect("120% scale button");
+        let _ = click(&mut app, scale_pos);
+        // Calling `appearance_settings` directly must NOT mutate `zoom_factor` mid-pass;
+        // egui applies `set_zoom_factor` at the start of the next pass (`begin_pass`).
+        assert!(
+            (ctx.zoom_factor() - 1.0).abs() < 0.001,
+            "appearance_settings must defer zoom_factor instead of mutating mid-pass"
+        );
+
+        // Next pass applies zoom_factor = 1.2 cleanly at begin_pass.
+        let after_scale = render(&mut app, vec![]);
+        assert!(
+            (ctx.zoom_factor() - 1.2).abs() < 0.001,
+            "zoom_factor must apply on the next pass"
+        );
+        let zh_pos = find_center(&after_scale, "简体中文").expect("简体中文 button");
+        let _ = click(&mut app, zh_pos);
+        let draft = ctx
+            .data(|d| d.get_temp::<RemoteDraft>(Id::new("remote-settings-draft")))
+            .expect("remote draft preserved");
+        assert!(
+            draft.feedback.is_none(),
+            "switching language must clear stale RemoteDraft feedback"
+        );
+        assert_eq!(
+            ctx.data(|d| d.get_temp::<bool>(Id::new("pa-refresh-storage-lang"))),
+            Some(true)
+        );
+        theme::sync_thread_language(&egui::Context::default());
     }
 }

@@ -188,16 +188,16 @@ fn string(s: &str) -> String {
     format!("\"{}\"", json_escape(s))
 }
 
-pub fn analyze(out: &mut impl Write, path: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub fn analyze(out: &mut impl Write, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     analyze_with_max_frames(out, path, MAX_FRAMES)
 }
 
 fn analyze_with_max_frames(
     out: &mut impl Write,
-    path: &str,
+    path: &Path,
     max_frames: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let mut input = Input::open(Path::new(path))?;
+    let mut input = Input::open(path)?;
     let mut flows: BTreeMap<TransportFlowKey, Flow> = BTreeMap::new();
     let mut dns = DnsTracker::new(MAX_PENDING);
     let (mut frames, mut skipped, mut flow_overflow, mut dns_suppressed) =
@@ -422,7 +422,7 @@ mod tests {
         }
         std::fs::write(&path, bytes).unwrap();
         let mut out = Vec::new();
-        let result = analyze(&mut out, path.to_str().unwrap());
+        let result = analyze(&mut out, &path);
         std::fs::remove_file(path).unwrap();
         result.unwrap();
         String::from_utf8(out).unwrap()
@@ -574,7 +574,7 @@ mod tests {
         }
         std::fs::write(&path, bytes).unwrap();
         let mut out = Vec::new();
-        analyze(&mut out, path.to_str().unwrap()).unwrap();
+        analyze(&mut out, &path).unwrap();
         std::fs::remove_file(path).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("\"status\":\"matched\",\"response_frame_id\":1,\"candidate_request_frame_ids\":[0]"),"{text}");
@@ -605,7 +605,7 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
 
         let mut exact = Vec::new();
-        analyze_with_max_frames(&mut exact, path.to_str().unwrap(), 2).unwrap();
+        analyze_with_max_frames(&mut exact, &path, 2).unwrap();
         let exact_text = String::from_utf8(exact).unwrap();
         assert!(
             exact_text.contains("\"frames_scanned\":2,\"input_complete\":true"),
@@ -613,7 +613,7 @@ mod tests {
         );
 
         let mut truncated = Vec::new();
-        analyze_with_max_frames(&mut truncated, path.to_str().unwrap(), 1).unwrap();
+        analyze_with_max_frames(&mut truncated, &path, 1).unwrap();
         let truncated_text = String::from_utf8(truncated).unwrap();
         assert!(
             truncated_text.contains("\"frames_scanned\":1,\"input_complete\":null"),
@@ -643,7 +643,7 @@ mod tests {
 
         std::fs::write(&path, bytes).unwrap();
         let mut out = Vec::new();
-        analyze(&mut out, path.to_str().unwrap()).unwrap();
+        analyze(&mut out, &path).unwrap();
         std::fs::remove_file(path).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("\"type\":\"flow\""), "{text}");

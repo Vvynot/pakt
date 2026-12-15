@@ -63,13 +63,15 @@ impl Analyzer {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = self.tracks_label(ui.ctx());
                 let focused_track = self.track_scope != TrackScope::Overall;
+                let highlighted_tracks = focused_track || self.timeline_tracks_expanded;
                 let toggle = ui
                     .scope(|ui| {
-                        if focused_track && !self.timeline_tracks_expanded {
+                        if highlighted_tracks {
                             let widgets = &mut ui.visuals_mut().widgets;
                             widgets.inactive.weak_bg_fill = theme::SELECTION;
                             widgets.inactive.bg_fill = theme::SELECTION;
-                            widgets.inactive.bg_stroke = Stroke::new(1.0_f32, theme::ACCENT);
+                            widgets.inactive.bg_stroke =
+                                Stroke::new(1.0_f32, theme::with_alpha(theme::ACCENT, 140));
                             widgets.inactive.fg_stroke = Stroke::new(1.0_f32, theme::ACCENT_STRONG);
                             widgets.hovered.weak_bg_fill = theme::with_alpha(theme::ACCENT, 34);
                             widgets.hovered.bg_fill = theme::with_alpha(theme::ACCENT, 34);
@@ -99,7 +101,8 @@ impl Analyzer {
             ui.spacing_mut().item_spacing.x = theme::CONTROL_GAP;
             let title = ui.label(
                 egui::RichText::new(crate::i18n::t(lang, "Timeline", "时间轴"))
-                    .size(theme::SECTION_TITLE_SIZE)
+                    .size(theme::CONTROL_TEXT_SIZE)
+                    .color(theme::INK)
                     .strong(),
             );
             Self::metric_choice(ui);
@@ -121,6 +124,7 @@ impl Analyzer {
                 ui,
                 crate::i18n::t(lang, "8,888,888 pkts · 888.8 m", "8,888,888 条 · 888.8 分"),
             );
+            let zone_divider_w = 5.0_f32;
             let trailing_reserve = if live && (!self.follow_live || self.overview_context.is_some())
             {
                 workbench_bar::text_width(
@@ -150,7 +154,11 @@ impl Analyzer {
                 - gap
                 - primary_width
                 - trailing_reserve;
-            let fit = timeline_zoom::ZoomLayout::fit(ui, remaining - 2., total_width + gap);
+            let fit = timeline_zoom::ZoomLayout::fit(
+                ui,
+                remaining - 2.,
+                total_width + zone_divider_w + gap * 2.0,
+            );
             let shortcuts = shortcuts_hint(&ctx);
             if fit.totals {
                 title.on_hover_text(shortcuts);
@@ -165,6 +173,15 @@ impl Analyzer {
                     .truncate(),
                 )
                 .on_hover_text(totals);
+                let (sep, _) = ui.allocate_exact_size(
+                    egui::vec2(zone_divider_w, theme::CONTROL_HEIGHT),
+                    egui::Sense::hover(),
+                );
+                ui.painter().vline(
+                    sep.center().x,
+                    (sep.center().y - 7.0)..=(sep.center().y + 7.0),
+                    Stroke::new(1.0_f32, theme::HAIRLINE),
+                );
             } else {
                 title.on_hover_ui(|ui| {
                     ui.label(self.source_totals(lang));
@@ -183,7 +200,7 @@ impl Analyzer {
     }
 
     fn inline_protocol_legend(&self, ui: &mut egui::Ui) {
-        const PROTOCOLS: [&str; 4] = ["TCP", "UDP", "ICMP", "ARP"];
+        const PROTOCOLS: [&str; 5] = ["TCP", "UDP", "ICMP", "ICMPv6", "ARP"];
         let mut present = Vec::with_capacity(PROTOCOLS.len());
         if let Some(provider) = self
             .viewport_provider
@@ -191,14 +208,24 @@ impl Analyzer {
             .filter(|provider| provider.is_local())
         {
             let mut counts = std::collections::BTreeMap::<&str, u64>::new();
-            if let Some(bins) = provider.overview.as_ref().or(provider.viewport.as_ref()) {
+            // Union unfiltered context + overview + viewport + protocol facets so
+            // active protocols remain keyed even when the main chart is focused/filtered.
+            for bins in [
+                provider.frame.context_buckets.as_ref(),
+                provider.overview.as_ref(),
+                provider.viewport.as_ref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
                 for (name, series) in bins.protocols.iter() {
                     let total: u64 = series.iter().map(|&n| n as u64).sum();
                     if total > 0 {
                         *counts.entry(name.as_str()).or_default() += total;
                     }
                 }
-            } else if let (Some(facets), _) = provider.protocol_facets_snapshot() {
+            }
+            if let (Some(facets), _) = provider.protocol_facets_snapshot() {
                 for (name, frames, _) in facets {
                     if *frames > 0 {
                         *counts.entry(name.as_str()).or_default() += *frames;
@@ -220,7 +247,7 @@ impl Analyzer {
         if present.is_empty() {
             return;
         }
-        let font = egui::FontId::proportional(11.0);
+        let font = egui::FontId::proportional(12.0);
         let item_gap = 10.0_f32;
         let dot_r = 3.2_f32;
         let dot_text_gap = 5.0_f32;
@@ -242,25 +269,23 @@ impl Analyzer {
                 (if i > 0 { item_gap } else { 0.0 }) + dot_r * 2.0 + dot_text_gap + g.size().x
             })
             .sum();
-        let leading_pad = 12.0_f32;
-        let total_w = leading_pad + items_w;
-        // Strictly render only inside idle trailing space so zoom/replay never shift or wrap.
-        if ui.available_size_before_wrap().x < total_w + 6.0 {
+        let trailing_pad = 10.0_f32;
+        let min_w = items_w + trailing_pad;
+        // Strictly render right-aligned inside idle trailing space so zoom/replay never shift or wrap.
+        let avail = ui.available_size_before_wrap().x;
+        if avail < min_w + 10.0 {
             return;
         }
+        let alloc_w = (avail - 4.0).max(min_w);
         let (rect, _) =
-            ui.allocate_exact_size(egui::vec2(total_w, theme::CONTROL_HEIGHT), egui::Sense::hover());
+            ui.allocate_exact_size(egui::vec2(alloc_w, theme::CONTROL_HEIGHT), egui::Sense::hover());
         if !ui.is_rect_visible(rect) {
             return;
         }
         let painter = ui.painter();
         let cy = rect.center().y;
-        painter.vline(
-            rect.left() + 3.0,
-            (cy - 7.0)..=(cy + 7.0),
-            Stroke::new(1.0_f32, theme::HAIRLINE),
-        );
-        let mut x = rect.left() + leading_pad;
+        let start_x = rect.right() - items_w - trailing_pad;
+        let mut x = start_x;
         for (i, (_, color, galley)) in galleys.into_iter().enumerate() {
             if i > 0 {
                 x += item_gap;
@@ -271,6 +296,12 @@ impl Analyzer {
             painter.galley(Pos2::new(x, cy - galley.size().y * 0.5), galley, theme::MUTED);
             x += text_w;
         }
+        // Subtle hairline separator between the unified protocol legend and Multi-Track button.
+        painter.vline(
+            rect.right() - 2.0,
+            (cy - 7.0)..=(cy + 7.0),
+            Stroke::new(1.0_f32, theme::HAIRLINE),
+        );
     }
 
     fn metric_choice(ui: &mut egui::Ui) {

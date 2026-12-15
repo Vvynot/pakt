@@ -245,17 +245,270 @@ fn listen(
     Ok(())
 }
 
+/// Reject non-directories and NTFS reparse points (junctions, symlinks, mount points).
+#[cfg(windows)]
+pub(crate) fn ensure_windows_regular_dir(path: &Path) -> io::Result<()> {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "state directory must be a regular non-reparse directory",
+        ));
+    }
+    Ok(())
+}
+
+/// Apply a protected owner-only (+ LocalSystem) DACL to a regular file or directory.
+#[cfg(windows)]
+pub(crate) fn harden_windows_owner_only_acl(path: &Path) -> io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+    use std::ptr;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_USER_CLASS: u32 = 1;
+    const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+    const SDDL_REVISION_1: u32 = 1;
+    const SE_FILE_OBJECT: u32 = 1;
+    const DACL_SECURITY_INFORMATION: u32 = 0x0000_0004;
+    const PROTECTED_DACL_SECURITY_INFORMATION: u32 = 0x8000_0000;
+
+    #[repr(C)]
+    struct SidAndAttributes {
+        sid: *mut c_void,
+        _attributes: u32,
+    }
+    #[repr(C)]
+    struct TokenUser {
+        user: SidAndAttributes,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> *mut c_void;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+        fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(
+            process_handle: *mut c_void,
+            desired_access: u32,
+            token_handle: *mut *mut c_void,
+        ) -> i32;
+        fn GetTokenInformation(
+            token_handle: *mut c_void,
+            token_information_class: u32,
+            token_information: *mut c_void,
+            token_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+        fn ConvertSidToStringSidW(sid: *mut c_void, string_sid: *mut *mut u16) -> i32;
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string_security_descriptor: *const u16,
+            string_sd_revision: u32,
+            security_descriptor: *mut *mut c_void,
+            security_descriptor_size: *mut u32,
+        ) -> i32;
+        fn GetSecurityDescriptorDacl(
+            security_descriptor: *mut c_void,
+            dacl_present: *mut i32,
+            dacl: *mut *mut c_void,
+            dacl_defaulted: *mut i32,
+        ) -> i32;
+        fn SetNamedSecurityInfoW(
+            object_name: *mut u16,
+            object_type: u32,
+            security_info: u32,
+            sid_owner: *mut c_void,
+            sid_group: *mut c_void,
+            dacl: *mut c_void,
+            sacl: *mut c_void,
+        ) -> u32;
+    }
+
+    struct OwnedHandle(*mut c_void);
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
+    struct LocalMem(*mut c_void);
+    impl Drop for LocalMem {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    LocalFree(self.0);
+                }
+            }
+        }
+    }
+
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "refusing to modify ACL on a reparse point",
+        ));
+    }
+
+    let mut path_wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if path_wide.contains(&0) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "path contains interior NUL character",
+        ));
+    }
+    path_wide.push(0);
+
+    let mut token_raw: *mut c_void = ptr::null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token_raw) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token = OwnedHandle(token_raw);
+
+    let mut needed = 0u32;
+    if unsafe { GetTokenInformation(token.0, TOKEN_USER_CLASS, ptr::null_mut(), 0, &mut needed) }
+        != 0
+    {
+        return Err(io::Error::other("unexpected TokenUser length query result"));
+    }
+    let query_err = io::Error::last_os_error();
+    if query_err.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER)
+        || (needed as usize) < std::mem::size_of::<TokenUser>()
+    {
+        return Err(query_err);
+    }
+
+    let words = (needed as usize).div_ceil(std::mem::size_of::<usize>());
+    let mut token_buf = vec![0usize; words];
+    let buf_len = u32::try_from(token_buf.len() * std::mem::size_of::<usize>())
+        .map_err(|_| io::Error::other("TokenUser buffer size overflow"))?;
+    let mut returned = 0u32;
+    if unsafe {
+        GetTokenInformation(
+            token.0,
+            TOKEN_USER_CLASS,
+            token_buf.as_mut_ptr().cast::<c_void>(),
+            buf_len,
+            &mut returned,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if (returned as usize) < std::mem::size_of::<TokenUser>() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "truncated TokenUser buffer",
+        ));
+    }
+    let user_sid_ptr = unsafe { &*(token_buf.as_ptr().cast::<TokenUser>()) }.user.sid;
+    if user_sid_ptr.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "process token has null user SID",
+        ));
+    }
+
+    let mut sid_wstr: *mut u16 = ptr::null_mut();
+    if unsafe { ConvertSidToStringSidW(user_sid_ptr, &mut sid_wstr) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let _sid_guard = LocalMem(sid_wstr.cast::<c_void>());
+    if sid_wstr.is_null() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ConvertSidToStringSidW returned null",
+        ));
+    }
+    let mut sid_len = 0usize;
+    while unsafe { *sid_wstr.add(sid_len) } != 0 {
+        sid_len += 1;
+    }
+    let user_sid = String::from_utf16(unsafe { std::slice::from_raw_parts(sid_wstr, sid_len) })
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid UTF-16 user SID"))?;
+    if user_sid.is_empty()
+        || !user_sid
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected characters in user SID",
+        ));
+    }
+
+    let ace_flags = if metadata.is_dir() { "OICI" } else { "" };
+    let sddl = format!("D:P(A;{ace_flags};FA;;;SY)(A;{ace_flags};FA;;;{user_sid})");
+    let sddl_wide: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+
+    let mut sd: *mut c_void = ptr::null_mut();
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl_wide.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let _sd_guard = LocalMem(sd);
+
+    let mut dacl_present = 0i32;
+    let mut dacl: *mut c_void = ptr::null_mut();
+    let mut dacl_defaulted = 0i32;
+    if unsafe { GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut dacl, &mut dacl_defaulted) }
+        == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    if dacl_present == 0 || dacl.is_null() {
+        return Err(io::Error::other("security descriptor did not contain a DACL"));
+    }
+
+    let status = unsafe {
+        SetNamedSecurityInfoW(
+            path_wide.as_mut_ptr(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            dacl,
+            ptr::null_mut(),
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status as i32));
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 fn ensure_private_dir(path: &Path, create: bool) -> io::Result<()> {
     if create {
-        fs::create_dir_all(path)?;
-    }
-    let metadata = fs::symlink_metadata(path)?;
-    if !metadata.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "state directory must be a regular directory",
-        ));
+        match fs::symlink_metadata(path) {
+            Ok(_) => ensure_windows_regular_dir(path)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(path)?;
+            }
+            Err(error) => return Err(error),
+        }
+        ensure_windows_regular_dir(path)?;
+        harden_windows_owner_only_acl(path)?;
+    } else {
+        ensure_windows_regular_dir(path)?;
     }
     Ok(())
 }
@@ -420,6 +673,7 @@ fn serve(
     let written = writeln!(file, "{port} {auth_token}").and_then(|()| file.sync_data());
     drop(file);
     written?;
+    harden_windows_owner_only_acl(&pending.0)?;
     fs::rename(&pending.0, &endpoint_path)?;
     let _endpoint = EndpointPath(endpoint_path);
     let result = listen(listener, &agent, &clients, &auth_token);
@@ -1211,5 +1465,22 @@ mod endpoint_tests {
         let result = super::read_windows_endpoint(&path);
         std::fs::remove_file(path).unwrap();
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_private_dir_and_file_acl_hardening_succeed_and_reject_non_dir() {
+        let dir = std::env::temp_dir().join(format!("pa-win-acl-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        super::ensure_private_dir(&dir, true).unwrap();
+        super::ensure_private_dir(&dir, false).unwrap();
+        let file = dir.join("agent.endpoint");
+        std::fs::write(&file, b"32768 ").unwrap();
+        super::harden_windows_owner_only_acl(&file).unwrap();
+        assert_eq!(
+            super::ensure_windows_regular_dir(&file).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

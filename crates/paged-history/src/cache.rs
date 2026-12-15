@@ -74,6 +74,25 @@ pub struct CachedOpen {
     pub store_bytes: u64,
 }
 
+pub(crate) enum CacheOpenError {
+    /// Cache root unavailable/unwritable, policy limit exceeded (`max_source_bytes`
+    /// or `max_total_bytes`), or cache slot/storage infrastructure error.
+    /// Callers may fall back to a private scratch import.
+    CacheFallback(Box<dyn std::error::Error + Send + Sync>),
+    /// Input file error (`NotFound`, `PermissionDenied`, non-regular file, mutation),
+    /// PCAP/PCAPNG parse/format error, or cancellation. Must NOT be swallowed
+    /// into a redundant scratch import.
+    Fatal(Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl CacheOpenError {
+    pub(crate) fn into_error(self) -> Box<dyn std::error::Error + Send + Sync> {
+        match self {
+            Self::CacheFallback(err) | Self::Fatal(err) => err,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct Manifest {
     manifest_version: u32,
@@ -164,20 +183,34 @@ fn ensure_private_root(root: &Path) -> Result<PathBuf> {
     Ok(resolved)
 }
 
-fn probe_source(path: &Path, policy: CachePolicy) -> Result<SourceProbe> {
-    let canonical = path.canonicalize()?;
-    let file = File::open(&canonical)?;
-    let identity = Identity::of(&file)?;
+fn probe_source(
+    path: &Path,
+    policy: CachePolicy,
+) -> std::result::Result<SourceProbe, CacheOpenError> {
+    let canonical = path
+        .canonicalize()
+        .map_err(|err| CacheOpenError::Fatal(err.into()))?;
+    let file = File::open(&canonical).map_err(|err| CacheOpenError::Fatal(err.into()))?;
+    let identity = Identity::of(&file).map_err(CacheOpenError::Fatal)?;
     if identity.len() > policy.max_source_bytes {
-        return Err(format!(
-            "source exceeds cache source limit of {} bytes",
-            policy.max_source_bytes
-        )
-        .into());
+        return Err(CacheOpenError::CacheFallback(
+            format!(
+                "source exceeds cache source limit of {} bytes",
+                policy.max_source_bytes
+            )
+            .into(),
+        ));
     }
-    let fingerprint = file_fingerprint_hex(&file, identity.len(), policy.verify_full_hash)?;
-    if Identity::of(&file)? != identity || Identity::of(&File::open(&canonical)?)? != identity {
-        return Err("source changed while it was being fingerprinted".into());
+    let fingerprint = file_fingerprint_hex(&file, identity.len(), policy.verify_full_hash)
+        .map_err(|err| CacheOpenError::Fatal(err.into()))?;
+    let still_same = Identity::of(&file).map_err(CacheOpenError::Fatal)? == identity
+        && Identity::of(&File::open(&canonical).map_err(|err| CacheOpenError::Fatal(err.into()))?)
+            .map_err(CacheOpenError::Fatal)?
+            == identity;
+    if !still_same {
+        return Err(CacheOpenError::Fatal(
+            "source changed while it was being fingerprinted".into(),
+        ));
     }
     Ok(SourceProbe {
         path: canonical,
@@ -622,6 +655,7 @@ pub fn clear_cache_except(root: &Path, keep_slot: Option<&Path>) -> Result<(usiz
 /// into a persistent cache slot under `cache_root`.
 pub fn open_or_build(input: &Path, cache_root: &Path, policy: CachePolicy) -> Result<CachedOpen> {
     open_with_progress(input, cache_root, policy, &import::ImportControl::default())
+        .map_err(CacheOpenError::into_error)
 }
 
 pub(crate) fn open_with_progress(
@@ -629,10 +663,16 @@ pub(crate) fn open_with_progress(
     cache_root: &Path,
     policy: CachePolicy,
     progress: &import::ImportControl,
-) -> Result<CachedOpen> {
-    progress.check()?;
-    let root = ensure_private_root(cache_root)?;
-    let _lock = lock_for_import(&root, progress)?;
+) -> std::result::Result<CachedOpen, CacheOpenError> {
+    progress.check().map_err(CacheOpenError::Fatal)?;
+    let root = ensure_private_root(cache_root).map_err(CacheOpenError::CacheFallback)?;
+    let _lock = lock_for_import(&root, progress).map_err(|err| {
+        if progress.is_cancelled() {
+            CacheOpenError::Fatal(err)
+        } else {
+            CacheOpenError::CacheFallback(err)
+        }
+    })?;
     cleanup_stale_builds(&root);
 
     let source = probe_source(input, policy)?;
@@ -647,7 +687,8 @@ pub(crate) fn open_with_progress(
             let (history, frames, store_bytes) =
                 open_checked(&slot_dir, &manifest, &source, policy)?;
             // Post-open source identity confirmation.
-            let confirmed = probe_source(&source.path, policy)?;
+            let confirmed =
+                probe_source(&source.path, policy).map_err(CacheOpenError::into_error)?;
             if confirmed.identity != source.identity || confirmed.fingerprint != source.fingerprint
             {
                 return Err("source changed during warm cache validation".into());
@@ -666,7 +707,9 @@ pub(crate) fn open_with_progress(
             });
         }
         if !try_remove_slot(&slot_dir).unwrap_or(false) {
-            return Err("cache slot is actively leased and cannot be invalidated".into());
+            return Err(CacheOpenError::CacheFallback(
+                "cache slot is actively leased and cannot be invalidated".into(),
+            ));
         }
     }
 
@@ -683,43 +726,95 @@ pub(crate) fn open_with_progress(
 
     if let Err(error) = import::capture_offsets_with_progress(&source.path, &build_dir, progress) {
         let _ = remove_store(&build_dir);
-        return Err(format!("cold import failed; cache left unpublished: {error}").into());
+        if progress.is_cancelled()
+            || error.is::<import::SourceImportError>()
+            || error.is::<protocol_analyzer_core::FileStreamError>()
+        {
+            return Err(CacheOpenError::Fatal(import::unwrap_source_error(error)));
+        }
+        return Err(CacheOpenError::CacheFallback(
+            format!("cold import failed; cache left unpublished: {error}").into(),
+        ));
     }
 
-    let after = probe_source(&source.path, policy)?;
+    let after = match probe_source(&source.path, policy) {
+        Ok(after) => after,
+        Err(error) => {
+            let _ = remove_store(&build_dir);
+            return Err(error);
+        }
+    };
     if after.identity != source.identity || after.fingerprint != source.fingerprint {
         let _ = remove_store(&build_dir);
-        return Err("source changed during cold import; cache was not published".into());
+        return Err(CacheOpenError::Fatal(
+            "source changed during cold import; cache was not published".into(),
+        ));
     }
 
     let inventory = {
-        let history = History::open(&build_dir)?;
-        if !history.is_canonical()
-            || !history.is_sealed()?
-            || history.schema_version() != SCHEMA_VERSION
-        {
+        let history = match History::open(&build_dir) {
+            Ok(history) => history,
+            Err(error) => {
+                let _ = remove_store(&build_dir);
+                return Err(CacheOpenError::CacheFallback(error));
+            }
+        };
+        let sealed = match history.is_sealed() {
+            Ok(sealed) => sealed,
+            Err(error) => {
+                drop(history);
+                let _ = remove_store(&build_dir);
+                return Err(CacheOpenError::CacheFallback(error));
+            }
+        };
+        if !history.is_canonical() || !sealed || history.schema_version() != SCHEMA_VERSION {
             drop(history);
             let _ = remove_store(&build_dir);
-            return Err("new import did not produce a sealed canonical index".into());
+            return Err(CacheOpenError::CacheFallback(
+                "new import did not produce a sealed canonical index".into(),
+            ));
         }
-        history.snapshot(|snapshot| {
+        match history.snapshot(|snapshot| {
             snapshot.validate_source()?;
             snapshot.inventory()
-        })?
+        }) {
+            Ok(inventory) => inventory,
+            Err(error) => {
+                drop(history);
+                let _ = remove_store(&build_dir);
+                return Err(CacheOpenError::CacheFallback(error));
+            }
+        }
     };
-    let canon_fp = canonical_fingerprint(&build_dir, policy.verify_full_hash)?;
+    let canon_fp = match canonical_fingerprint(&build_dir, policy.verify_full_hash) {
+        Ok(fp) => fp,
+        Err(error) => {
+            let _ = remove_store(&build_dir);
+            return Err(CacheOpenError::CacheFallback(error));
+        }
+    };
     if canon_fp != source.fingerprint {
         let _ = remove_store(&build_dir);
-        return Err("imported canonical bytes differ from source".into());
+        return Err(CacheOpenError::CacheFallback(
+            "imported canonical bytes differ from source".into(),
+        ));
     }
-    let store_bytes = directory_bytes(&build_dir)?;
+    let store_bytes = match directory_bytes(&build_dir) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            let _ = remove_store(&build_dir);
+            return Err(CacheOpenError::CacheFallback(error));
+        }
+    };
     if store_bytes > policy.max_total_bytes {
         let _ = remove_store(&build_dir);
-        return Err(format!(
-            "sealed cache ({store_bytes} B) exceeds {} byte retention bound",
-            policy.max_total_bytes
-        )
-        .into());
+        return Err(CacheOpenError::CacheFallback(
+            format!(
+                "sealed cache ({store_bytes} B) exceeds {} byte retention bound",
+                policy.max_total_bytes
+            )
+            .into(),
+        ));
     }
     let manifest = Manifest {
         manifest_version: MANIFEST_VERSION,
@@ -735,22 +830,33 @@ pub(crate) fn open_with_progress(
         store_bytes,
         last_used_ms: now_epoch_ms(),
     };
-    write_manifest(&build_dir, &manifest)?;
+    if let Err(error) = write_manifest(&build_dir, &manifest) {
+        let _ = remove_store(&build_dir);
+        return Err(CacheOpenError::CacheFallback(error));
+    }
 
     // 3. Publish slot atomically and enforce slot/byte bounds.
     if progress.is_cancelled() {
         let _ = remove_store(&build_dir);
-        return Err("cancelled before publishing the recording index".into());
+        return Err(CacheOpenError::Fatal(
+            "cancelled before publishing the recording index".into(),
+        ));
     }
     if slot_dir.exists() && !try_remove_slot(&slot_dir).unwrap_or(false) {
         let _ = remove_store(&build_dir);
-        return Err("cache slot is actively leased and cannot be replaced".into());
+        return Err(CacheOpenError::CacheFallback(
+            "cache slot is actively leased and cannot be replaced".into(),
+        ));
     }
-    fs::rename(&build_dir, &slot_dir)?;
-    platform::sync_dir(&slots_root)?;
+    if let Err(error) = fs::rename(&build_dir, &slot_dir) {
+        let _ = remove_store(&build_dir);
+        return Err(CacheOpenError::CacheFallback(error.into()));
+    }
+    platform::sync_dir(&slots_root).map_err(|err| CacheOpenError::CacheFallback(err.into()))?;
     let _ = evict_slots(&slots_root, &key, policy);
 
-    let (history, frames, store_bytes) = open_checked(&slot_dir, &manifest, &source, policy)?;
+    let (history, frames, store_bytes) = open_checked(&slot_dir, &manifest, &source, policy)
+        .map_err(CacheOpenError::CacheFallback)?;
     Ok(CachedOpen {
         history,
         outcome: CacheOutcome::ColdBuild,

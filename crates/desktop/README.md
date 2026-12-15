@@ -31,7 +31,7 @@ Connects to remote headless `protocol-analyzer-agent` instances over system Open
 Isolates OS-specific tray, menu bar, detail drawer, and live-capture supervisor integration behind platform `#[cfg(...)]` boundaries:
 
 - **macOS**: `resident/` (AppKit `NSStatusItem` / `NSPopover` Menu Bar daemon, `menu.rs`, `popover.rs`, `worker.rs`, `viewer.rs`, `library.rs`, `transport.rs`), `native_drawer.rs` + `drawer_presentation.rs` (attached native detail drawer), `platform_pktap.rs` + `pktap_spool.rs` + `pktap_diagnostics.rs` (PKTAP capture supervisor)
-- **Windows**: `tray_windows.rs` (`TrayLifecycle` state machine + Win32 `NOTIFYICON_VERSION_4` system tray), `platform_window.rs`, `assets/ProtocolAnalyzer.manifest` (`PerMonitorV2` DPI awareness + `requireAdministrator` for release builds), `assets/ProtocolAnalyzer.dev.manifest` (`asInvoker` for debug/test builds), `assets/ProtocolAnalyzer.rc`
+- **Windows**: `tray_windows.rs` (`TrayLifecycle` state machine + UIPI-safe Win32 `NOTIFYICON_VERSION_4` system tray + native PerMonitorV2 Fluent Quick Monitor flyout), `platform_window.rs`, `assets/ProtocolAnalyzer.manifest` (`PerMonitorV2` DPI awareness + `requireAdministrator` for release builds), `assets/ProtocolAnalyzer.dev.manifest` (`asInvoker` for debug/test builds), `assets/ProtocolAnalyzer.rc`
 - **Cross-platform glue**: `platform.rs`
 
 ### Layer D — Pure `egui` Design System, i18n & Headless-Testable Views

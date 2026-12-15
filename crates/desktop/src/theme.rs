@@ -1,24 +1,6 @@
 //! Shared desktop palette and numeric typography.
 use eframe::egui::{self, Color32, FontFamily, FontId, Stroke};
 
-/// Keep the key and its label together even when a narrow toolbar wraps.
-/// Render the dot geometrically: a font fallback can otherwise show a box.
-pub(crate) fn protocol_key(ui: &mut egui::Ui, label: &str, color: Color32) {
-    let text = ui.painter().layout_no_wrap(
-        label.to_owned(),
-        FontId::proportional(CAPTION_TEXT_SIZE),
-        color,
-    );
-    let gap = 13.0;
-    let size = egui::vec2(gap + text.size().x, text.size().y.max(16.0));
-    let (bounds, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    if ui.is_rect_visible(bounds) {
-        ui.painter().circle_filled(bounds.left_center() + egui::vec2(4.0, 0.0), 3.8, color);
-        let start = bounds.left_center() + egui::vec2(gap, -text.size().y * 0.5);
-        ui.painter().galley(start, text, color);
-    }
-}
-
 pub(crate) const PAPER: Color32 = Color32::from_rgb(242, 244, 247);
 pub(crate) const PANEL: Color32 = Color32::from_rgb(233, 236, 241);
 pub(crate) const CANVAS: Color32 = Color32::WHITE;
@@ -519,7 +501,7 @@ pub(crate) fn protocol_display_label_localized(
 }
 
 pub(crate) fn protocol_display_label(protocol: &str) -> std::borrow::Cow<'_, str> {
-    protocol_display_label_localized(crate::i18n::Language::ZhCn, protocol)
+    protocol_display_label_localized(thread_language(), protocol)
 }
 
 #[derive(Clone, Debug)]
@@ -858,6 +840,8 @@ mod tests {
 
     #[test]
     fn protocol_display_label_translates_partial_and_linktype() {
+        let zh_ctx = egui::Context::default();
+        sync_thread_language(&zh_ctx);
         assert_eq!(protocol_display_label("Malformed/partial"), "部分解析");
         assert_eq!(protocol_display_label("Other"), "其他");
         assert_eq!(protocol_display_label("Ethernet"), "以太网");
@@ -872,6 +856,17 @@ mod tests {
         assert_eq!(protocol_display_label_localized(en, "Loopback"), "Loopback");
         assert_eq!(protocol_display_label_localized(en, "LINKTYPE 101"), "Link 101");
         assert_eq!(protocol_display_label_localized(en, "TCP"), "TCP");
+
+        let en_ctx = egui::Context::default();
+        crate::i18n::set(&en_ctx, en);
+        sync_thread_language(&en_ctx);
+        assert_eq!(protocol_display_label("Malformed/partial"), "Partial");
+        assert_eq!(protocol_display_label("Other"), "Other");
+        assert_eq!(protocol_display_label("Ethernet"), "Ethernet");
+        assert_eq!(protocol_display_label("Loopback"), "Loopback");
+        assert_eq!(protocol_display_label("LINKTYPE 101"), "Link 101");
+        assert_eq!(protocol_display_label("TCP"), "TCP");
+        sync_thread_language(&zh_ctx);
     }
 
     #[test]

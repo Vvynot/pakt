@@ -5,7 +5,7 @@ use crate::local_viewport::{ReaderTicket, ReaderWorker};
 use protocol_analyzer_paged_history::lanes::{Catalog, List};
 use std::time::{Duration, Instant};
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Request {
     scope: Scope,
     spec: List,
@@ -32,6 +32,8 @@ pub(super) struct Cache {
     running: Option<Running>,
     next: Option<Instant>,
     retry_after: Option<Instant>,
+    transient_retries: u8,
+    retry_key: Option<Request>,
 }
 impl Cache {
     pub(super) fn clear_for_section(&mut self) {
@@ -39,13 +41,62 @@ impl Cache {
         self.running = None;
         self.next = None;
         self.retry_after = None;
+        self.transient_retries = 0;
+        self.retry_key = None;
     }
 
     pub(super) fn shutdown(&mut self) {
         self.running = None;
         self.next = None;
         self.retry_after = None;
+        self.transient_retries = 0;
+        self.retry_key = None;
         self.worker.shutdown();
+    }
+
+    /// Returns `true` when a transient error was scheduled for bounded retry
+    /// (caller should keep showing stale preview without latching an error).
+    fn accept_reply(
+        &mut self,
+        ctx: &egui::Context,
+        now: Instant,
+        live: bool,
+        job_key: Request,
+        reply: Reply,
+    ) -> bool {
+        self.running = None;
+        match reply {
+            Err(ref err) if is_benign_cancel_error(err) || is_transient_busy_error(err) => {
+                let same_scope = self
+                    .retry_key
+                    .as_ref()
+                    .is_some_and(|prior| *prior == job_key || (live && prior.overlaps(&job_key)));
+                if !same_scope {
+                    self.transient_retries = 0;
+                }
+                if self.transient_retries < MAX_TRANSIENT_RETRIES {
+                    self.transient_retries = self.transient_retries.saturating_add(1);
+                    self.retry_key = Some(job_key);
+                    self.next = None;
+                    let delay = Duration::from_millis(80 * u64::from(self.transient_retries));
+                    self.retry_after = Some(now + delay);
+                    ctx.request_repaint_after(delay);
+                    return true;
+                }
+                self.last = Some((job_key, reply));
+                self.retry_after = None;
+                self.transient_retries = 0;
+                self.retry_key = None;
+                false
+            }
+            other => {
+                self.last = Some((job_key, other));
+                self.retry_after = None;
+                self.transient_retries = 0;
+                self.retry_key = None;
+                false
+            }
+        }
     }
 }
 impl Drop for Cache {
@@ -61,6 +112,8 @@ impl ViewportProvider {
         self.lanes.catalog.running = None;
         self.lanes.catalog.next = None;
         self.lanes.catalog.retry_after = None;
+        self.lanes.catalog.transient_retries = 0;
+        self.lanes.catalog.retry_key = None;
         self.lanes.entries.clear();
         self.end_tracks();
     }
@@ -102,27 +155,26 @@ impl ViewportProvider {
         let now = Instant::now();
         let live = self.is_appending();
         let cache = &mut self.lanes.catalog;
+        if cache
+            .retry_key
+            .as_ref()
+            .is_some_and(|prior| *prior != key && !(live && prior.overlaps(&key)))
+        {
+            cache.transient_retries = 0;
+            cache.retry_key = None;
+            cache.retry_after = None;
+        }
         if let Some(job) = &cache.running {
             if job.key != key && !(live && job.key.overlaps(&key)) {
                 cache.running = None;
                 cache.next = None;
                 cache.retry_after = None;
+                cache.transient_retries = 0;
+                cache.retry_key = None;
             } else if let Some(reply) = job.ticket.poll() {
-                match reply {
-                    Err(ref err)
-                        if is_benign_cancel_error(err) || is_transient_busy_error(err) =>
-                    {
-                        cache.running = None;
-                        cache.next = None;
-                        cache.retry_after = Some(now + Duration::from_millis(80));
-                        ctx.request_repaint_after(Duration::from_millis(80));
-                        return Ok(stale_preview);
-                    }
-                    other => {
-                        cache.last = Some((job.key.clone(), other));
-                        cache.running = None;
-                        cache.retry_after = None;
-                    }
+                let job_key = job.key.clone();
+                if cache.accept_reply(ctx, now, live, job_key, reply) {
+                    return Ok(stale_preview);
                 }
             }
         }
@@ -171,8 +223,98 @@ impl ViewportProvider {
                 }
             },
         )?;
+        self.lanes.catalog.retry_after = None;
         self.lanes.catalog.running = Some(Running { key, ticket });
         self.lanes.catalog.next = live.then(|| now + Duration::from_millis(900));
         Ok(preview)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_request(through_id: u64, end_ns: i128) -> Request {
+        Request {
+            scope: Scope {
+                local_section: Some(0),
+                through_id,
+                start_ns: 0,
+                end_ns,
+                filter: Filter::default(),
+            },
+            spec: List::default(),
+        }
+    }
+
+    #[test]
+    fn catalog_transient_retries_are_capped_and_reset_on_success_or_scope_change() {
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let key_a = sample_request(10, 1_000);
+        let key_b = sample_request(10, 2_000);
+        let mut cache = Cache::default();
+
+        // Transient errors schedule bounded backoff retries without latching `last`.
+        for attempt in 1..=MAX_TRANSIENT_RETRIES {
+            let retrying = cache.accept_reply(
+                &ctx,
+                now,
+                false,
+                key_a.clone(),
+                Err("SQLite 5: database is locked".into()),
+            );
+            assert!(retrying, "attempt {attempt} should schedule retry");
+            assert_eq!(cache.transient_retries, attempt);
+            assert!(cache.last.is_none());
+            assert_eq!(
+                cache.retry_after,
+                Some(now + Duration::from_millis(80 * u64::from(attempt)))
+            );
+        }
+
+        // Next failure on the same scope exhausts the cap and latches the error into `last`.
+        let retrying = cache.accept_reply(
+            &ctx,
+            now,
+            false,
+            key_a.clone(),
+            Err("SQLite 5: database is locked".into()),
+        );
+        assert!(!retrying, "exhausted retry cap must latch error");
+        assert_eq!(cache.transient_retries, 0);
+        assert!(cache.retry_after.is_none());
+        assert!(cache.retry_key.is_none());
+        assert!(matches!(
+            &cache.last,
+            Some((k, Err(msg))) if *k == key_a && msg == "SQLite 5: database is locked"
+        ));
+
+        // Scope change starts a fresh retry budget.
+        assert!(cache.accept_reply(
+            &ctx,
+            now,
+            false,
+            key_a.clone(),
+            Err("视窗查询已取消".into()),
+        ));
+        assert_eq!(cache.transient_retries, 1);
+        assert!(cache.accept_reply(
+            &ctx,
+            now,
+            false,
+            key_b.clone(),
+            Err("视窗查询已取消".into()),
+        ));
+        assert_eq!(cache.transient_retries, 1);
+        assert_eq!(cache.retry_key.as_ref(), Some(&key_b));
+
+        // Success resets transient retry state completely.
+        let ok = cache.accept_reply(&ctx, now, false, key_b.clone(), Ok(Arc::new(Catalog::default())));
+        assert!(!ok);
+        assert_eq!(cache.transient_retries, 0);
+        assert!(cache.retry_key.is_none());
+        assert!(cache.retry_after.is_none());
+        assert!(matches!(&cache.last, Some((k, Ok(_))) if *k == key_b));
     }
 }

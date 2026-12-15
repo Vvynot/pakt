@@ -83,6 +83,10 @@ fn bring_native_window_to_front() {
         if !window.canBecomeKeyWindow() {
             continue;
         }
+        let title = window.title().to_string();
+        if !is_mac_primary_window(window.parentWindow().is_some(), &title) {
+            continue;
+        }
         if window.isMiniaturized() {
             window.deminiaturize(None);
         }
@@ -117,13 +121,21 @@ pub(crate) fn wake_mac_window_to_front_from_any_thread() {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) fn is_main_window_title(title: &str) -> bool {
     let trimmed = title.trim();
     !trimmed.is_empty()
+        && !trimmed.starts_with("pa-detail-hidden-")
         && trimmed != "报文详情"
         && trimmed != "Packet Inspector"
+        && trimmed != "详情"
+        && trimmed != "Inspector"
         && (trimmed.contains("Pakt") || trimmed.contains("Protocol Analyzer"))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_mac_primary_window(has_parent: bool, title: &str) -> bool {
+    !has_parent && !title.starts_with("pa-detail-hidden-") && is_main_window_title(title)
 }
 
 #[cfg(windows)]
@@ -154,6 +166,12 @@ mod win32 {
     const GWL_EXSTYLE: i32 = -20;
     const WS_CAPTION: u32 = 0x00C0_0000;
     const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_SHOWWINDOW: u32 = 0x0040;
+    const HWND_TOPMOST: Hwnd = (-1isize) as Hwnd;
+    const HWND_NOTOPMOST: Hwnd = (-2isize) as Hwnd;
+    const WM_NULL: u32 = 0x0000;
     const WM_GETTEXT: u32 = 0x000D;
     const WM_PAINT: u32 = 0x000F;
     const WM_COPYGLOBALDATA: u32 = 0x0049;
@@ -229,6 +247,18 @@ mod win32 {
         fn IsIconic(hwnd: Hwnd) -> Bool;
         fn ShowWindow(hwnd: Hwnd, cmd: i32) -> Bool;
         fn ShowWindowAsync(hwnd: Hwnd, cmd: i32) -> Bool;
+        fn GetForegroundWindow() -> Hwnd;
+        fn AttachThreadInput(id_attach: u32, id_attach_to: u32, f_attach: Bool) -> Bool;
+        fn BringWindowToTop(hwnd: Hwnd) -> Bool;
+        fn SetWindowPos(
+            hwnd: Hwnd,
+            hwnd_insert_after: Hwnd,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            u_flags: u32,
+        ) -> Bool;
         fn SetForegroundWindow(hwnd: Hwnd) -> Bool;
         fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: Wparam, lparam: Lparam) -> Bool;
     }
@@ -240,6 +270,7 @@ mod win32 {
         let slice = &class_buf[..(len as usize).min(class_buf.len())];
         [
             crate::tray_windows::TRAY_WINDOW_CLASS,
+            crate::tray_windows::FLYOUT_WINDOW_CLASS,
             "IME",
             "MSCTFIME UI",
         ]
@@ -448,6 +479,13 @@ mod win32 {
 
     pub(super) fn record_main_window() {
         unsafe {
+            let cached = MAIN_HWND.load(Ordering::Acquire);
+            if cached != 0
+                && SUBCLASSED_HWND.load(Ordering::Acquire) == cached
+                && IsWindow(cached as Hwnd) != 0
+            {
+                return;
+            }
             if let Some(hwnd) = find_main_window() {
                 install_uipi_drop_handler(hwnd);
             }
@@ -480,17 +518,62 @@ mod win32 {
             } else {
                 SW_SHOW
             };
+            let cur_tid = GetCurrentThreadId();
             let mut win_pid: u32 = 0;
             let win_tid = GetWindowThreadProcessId(hwnd, &mut win_pid);
-            if win_tid == GetCurrentThreadId() {
+            let fg_hwnd = GetForegroundWindow();
+            let mut fg_pid: u32 = 0;
+            let fg_tid = if fg_hwnd.is_null() {
+                0
+            } else {
+                GetWindowThreadProcessId(fg_hwnd, &mut fg_pid)
+            };
+
+            let attached_fg = fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+            let attached_win = win_tid != 0
+                && win_tid != cur_tid
+                && win_tid != fg_tid
+                && AttachThreadInput(cur_tid, win_tid, 1) != 0;
+
+            if win_tid == cur_tid {
                 ShowWindow(hwnd, cmd);
             } else {
                 // Async avoids cross-thread SendMessage deadlock if the UI thread is
                 // concurrently tearing down the tray thread.
                 ShowWindowAsync(hwnd, cmd);
             }
+            // Brief TOPMOST pulse reliably lifts a restored tray window above Explorer
+            // even when Windows foreground lock is active.
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            SetWindowPos(
+                hwnd,
+                HWND_NOTOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            BringWindowToTop(hwnd);
             SetForegroundWindow(hwnd);
-            // Ensure winit dispatches WM_PAINT / RedrawRequested immediately once visible.
+
+            if attached_win {
+                AttachThreadInput(cur_tid, win_tid, 0);
+            }
+            if attached_fg {
+                AttachThreadInput(cur_tid, fg_tid, 0);
+            }
+
+            // Ensure winit exits WaitMessage and dispatches WM_PAINT immediately.
+            PostMessageW(hwnd, WM_NULL, 0, 0);
             PostMessageW(hwnd, WM_PAINT, 0, 0);
         }
     }
@@ -502,12 +585,18 @@ mod win32 {
             };
             if IsWindowVisible(hwnd) == 0 {
                 // Win32 suppresses synthetic WM_PAINT from RedrawWindow when WS_VISIBLE == 0.
-                // Posting WM_PAINT directly into the thread queue wakes winit's WndProc so
-                // eframe::App::update() can drain live capture or handle StopCapture while hidden.
+                // Posting WM_NULL + WM_PAINT wakes winit's WndProc so eframe::App::update()
+                // can drain live capture or handle tray actions while hidden.
+                PostMessageW(hwnd, WM_NULL, 0, 0);
                 PostMessageW(hwnd, WM_PAINT, 0, 0);
             }
         }
     }
+}
+
+#[cfg(windows)]
+pub(crate) fn record_native_main_window() {
+    win32::record_main_window();
 }
 
 #[cfg(windows)]
@@ -541,7 +630,7 @@ fn bring_native_window_to_front() {}
 
 #[cfg(test)]
 mod tests {
-    use super::{is_main_window_title, take_dropped_files};
+    use super::{is_mac_primary_window, is_main_window_title, take_dropped_files};
 
     #[test]
     fn main_window_title_filter_rejects_detached_inspector_and_empty_titles() {
@@ -550,9 +639,27 @@ mod tests {
         assert!(is_main_window_title("Protocol Analyzer"));
         assert!(is_main_window_title("Protocol Analyzer - demo.pcapng"));
         assert!(!is_main_window_title("报文详情"));
+        assert!(!is_main_window_title("Packet Inspector"));
+        assert!(!is_main_window_title("详情"));
+        assert!(!is_main_window_title("Inspector"));
+        assert!(!is_main_window_title("pa-detail-hidden-1234-0"));
         assert!(!is_main_window_title(""));
         assert!(!is_main_window_title("   "));
         assert!(!is_main_window_title("Settings"));
+    }
+
+    #[test]
+    fn mac_primary_window_filter_skips_child_and_hidden_drawer_windows() {
+        assert!(is_mac_primary_window(false, "Pakt"));
+        assert!(is_mac_primary_window(false, "Pakt - demo.pcapng"));
+        assert!(!is_mac_primary_window(true, "Pakt"));
+        assert!(!is_mac_primary_window(true, "Inspector"));
+        assert!(!is_mac_primary_window(true, "详情"));
+        assert!(!is_mac_primary_window(false, "pa-detail-hidden-42-0"));
+        assert!(!is_mac_primary_window(false, "Inspector"));
+        assert!(!is_mac_primary_window(false, "详情"));
+        assert!(!is_mac_primary_window(false, "Packet Inspector"));
+        assert!(!is_mac_primary_window(false, "报文详情"));
     }
 
     #[test]

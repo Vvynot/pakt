@@ -161,10 +161,9 @@ fn publish_snapshot(snapshot: &Snapshot, output: &Path) -> io::Result<()> {
     }
 }
 
-pub fn export(input: &str, output: &str) -> Result<(), Box<dyn std::error::Error>> {
+pub fn export(input: &Path, output: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut input = File::open(input)?;
     let before = input.metadata()?;
-    let output = Path::new(output);
     let (snapshot, mut file) = snapshot(output)?;
     let copied = io::copy(&mut input, &mut file)?;
     ensure_source_unchanged(&input, &before, copied)?;
@@ -213,26 +212,25 @@ mod tests {
         let output = root.join("output");
         let data = include_bytes!("../../../fixtures/demo_traffic.pcap");
         fs::write(&input, data).unwrap();
-        let paths = || (input.to_str().unwrap(), output.to_str().unwrap());
-        assert!(export(paths().0, paths().0).is_err());
+        assert!(export(&input, &input).is_err());
         assert_eq!(fs::read(&input).unwrap(), data);
-        export(paths().0, paths().1).unwrap();
+        export(&input, &output).unwrap();
         assert_eq!(fs::read(&output).unwrap(), data);
-        assert!(export(paths().0, paths().1).is_err());
+        assert!(export(&input, &output).is_err());
         assert_eq!(fs::read(&output).unwrap(), data);
         fs::remove_file(&output).unwrap();
         fs::write(&input, &data[..data.len() - 1]).unwrap();
-        assert!(export(paths().0, paths().1).is_err());
+        assert!(export(&input, &output).is_err());
         assert!(!output.exists());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         let pcapng = include_bytes!("../../../fixtures/timeline_edge_cases.pcapng");
         fs::write(&input, pcapng).unwrap();
-        export(paths().0, paths().1).unwrap();
+        export(&input, &output).unwrap();
         assert_eq!(fs::read(&input).unwrap(), fs::read(&output).unwrap());
         fs::remove_file(&output).unwrap();
         // Truncated PCAPNG must be rejected by the streaming validator without publishing output.
         fs::write(&input, &pcapng[..pcapng.len() - 4]).unwrap();
-        assert!(export(paths().0, paths().1).is_err());
+        assert!(export(&input, &output).is_err());
         assert!(!output.exists());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         fs::remove_dir_all(root).unwrap();
@@ -257,7 +255,7 @@ mod tests {
         drop(changed);
         assert!(ensure_source_unchanged(&source, &before, before.len()).is_err());
 
-        assert!(export(input.to_str().unwrap(), output.to_str().unwrap()).is_err());
+        assert!(export(&input, &output).is_err());
         assert!(!output.exists());
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
         fs::remove_dir_all(root).unwrap();

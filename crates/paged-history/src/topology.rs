@@ -123,7 +123,13 @@ pub struct Count {
 
 impl Count {
     pub fn add(&mut self, id: u64, bytes: u64, hit: bool, truncated: bool) {
-        if self.frames == 0 || (hit && self.hits == 0) {
+        if self.frames == 0 {
+            self.example = id;
+        } else if hit {
+            if self.hits == 0 || id < self.example {
+                self.example = id;
+            }
+        } else if self.hits == 0 && id < self.example {
             self.example = id;
         }
         self.frames += 1;
@@ -638,5 +644,65 @@ impl Snapshot<'_> {
         out.links
             .sort_by_key(|e| std::cmp::Reverse((e.count.hit_bytes, e.count.bytes)));
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Count;
+
+    #[test]
+    fn count_add_picks_deterministic_min_example_regardless_of_scan_order() {
+        let non_hits = [(30, 100, false, false), (10, 200, false, true), (20, 50, false, false)];
+        let mut expected_non_hit = Count::default();
+        for &(id, bytes, hit, truncated) in &non_hits {
+            expected_non_hit.add(id, bytes, hit, truncated);
+        }
+        assert_eq!(expected_non_hit.example, 10);
+
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let mut count = Count::default();
+            for idx in order {
+                let (id, bytes, hit, truncated) = non_hits[idx];
+                count.add(id, bytes, hit, truncated);
+            }
+            assert_eq!(count, expected_non_hit);
+        }
+
+        // Mixed hits and non-hits: always picks minimum hit ID, ignoring smaller non-hit IDs.
+        let mixed = [
+            (2, 64, false, false),
+            (25, 128, true, false),
+            (1, 32, false, true),
+            (12, 256, true, false),
+        ];
+        let orders = [
+            [0, 1, 2, 3],
+            [3, 2, 1, 0],
+            [1, 3, 0, 2],
+            [2, 0, 3, 1],
+            [3, 1, 2, 0],
+        ];
+        let mut reference = None;
+        for order in orders {
+            let mut count = Count::default();
+            for idx in order {
+                let (id, bytes, hit, truncated) = mixed[idx];
+                count.add(id, bytes, hit, truncated);
+            }
+            assert_eq!(count.example, 12);
+            if let Some(ref expected) = reference {
+                assert_eq!(&count, expected);
+            } else {
+                reference = Some(count);
+            }
+        }
     }
 }

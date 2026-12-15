@@ -74,6 +74,7 @@ struct Lane {
     label: String,
     tooltip: String,
     rule: PacketFilterSet,
+    pinned_status_bar: bool,
 }
 
 impl Lane {
@@ -124,6 +125,7 @@ impl Lane {
             label,
             tooltip,
             rule,
+            pinned_status_bar: false,
         })
     }
 }
@@ -137,7 +139,7 @@ impl Analyzer {
                 .and_then(|p| p.local_section()),
         ))
     }
-    fn paged_scope_controls(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn paged_scope_controls(&mut self, ui: &mut egui::Ui) {
         if self.track_scope == TrackScope::Overall {
             return;
         }
@@ -150,14 +152,14 @@ impl Analyzer {
                 1.0_f32,
                 theme::with_alpha(theme::ACCENT, 64),
             ))
-            .corner_radius(8.0)
-            .inner_margin(egui::Margin::symmetric(8, 2))
+            .corner_radius(7.0)
+            .inner_margin(egui::Margin::symmetric(8, 0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     theme::controls::compact_row(ui);
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let (_, dot) =
-                        ui.allocate_space(egui::vec2(7.0, theme::COMPACT_HEIGHT - 4.0));
+                        ui.allocate_space(egui::vec2(7.0, theme::COMPACT_HEIGHT - 2.0));
                     ui.painter().circle_filled(dot.center(), 3.0, theme::ACTIVE);
                     let focus_text = if lang.is_en() {
                         format!("Focused Track: {scope_label}")
@@ -236,7 +238,7 @@ impl Analyzer {
         let lang = crate::i18n::current(ui.ctx());
         let before = choice.spec;
         if apps && processes {
-            theme::controls::choices(
+            theme::controls::compact_choices(
                 ui,
                 &mut choice.spec.by_pid,
                 &[
@@ -254,14 +256,15 @@ impl Analyzer {
             egui::Frame::new()
                 .fill(theme::PANEL)
                 .stroke(egui::Stroke::new(1.0_f32, theme::HAIRLINE))
-                .corner_radius(8.0)
+                .corner_radius(7.0)
                 .inner_margin(egui::Margin::symmetric(2, 0))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        theme::controls::compact_row(ui);
                         ui.spacing_mut().item_spacing.x = 2.0;
                         if ui
                             .add_enabled_ui(choice.spec.page > 0, |ui| {
-                                theme::controls::step_button(
+                                theme::controls::compact_step_button(
                                     ui,
                                     "‹",
                                     crate::i18n::t(lang, "Previous group", "上一组"),
@@ -281,7 +284,7 @@ impl Analyzer {
                             .add_enabled_ui(
                                 choice.shown.as_ref().is_some_and(|c| c.more),
                                 |ui| {
-                                    theme::controls::step_button(
+                                    theme::controls::compact_step_button(
                                         ui,
                                         "›",
                                         crate::i18n::t(lang, "Next group", "下一组"),
@@ -314,19 +317,7 @@ impl Analyzer {
         apps: bool,
         processes: bool,
     ) {
-        let header_had_lane_switch = (apps || processes)
-            && self
-                .viewport_provider
-                .as_ref()
-                .is_some_and(|p| p.supports_tracks());
-        let mut header_overhead = 32.0;
-        if !header_had_lane_switch && self.track_scope != TrackScope::Overall {
-            ui.horizontal(|ui| {
-                theme::controls::compact_row(ui);
-                self.paged_scope_controls(ui);
-            });
-            header_overhead += theme::COMPACT_HEIGHT + ui.spacing().item_spacing.y;
-        }
+        let header_overhead = 32.0;
         let range = self.view;
         let gen = self.session_generation;
         let overlays = LaneOverlays {
@@ -364,6 +355,7 @@ impl Analyzer {
                     label: track.lane_label(),
                     tooltip,
                     rule: track.filter.clone(),
+                    pinned_status_bar: track.pin_to_status_bar,
                 }
             })
             .collect();
@@ -498,6 +490,7 @@ impl Analyzer {
                                 self.chart_style,
                                 LaneOverlays {
                                     preparing: waiting,
+                                    pinned_status_bar: row.pinned_status_bar,
                                     tooltip: (!tooltip.is_empty()).then_some(tooltip.as_str()),
                                     ..overlays
                                 },
@@ -614,7 +607,7 @@ mod tests {
         };
         assert!(out.shapes.iter().any(|s| match &s.shape {
             egui::Shape::Rect(r) => {
-                r.fill == theme::SELECTION && r.corner_radius == egui::CornerRadius::same(8)
+                r.fill == theme::SELECTION && r.corner_radius == egui::CornerRadius::same(7)
             }
             _ => false,
         }));

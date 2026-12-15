@@ -456,6 +456,24 @@ impl RangeView {
             None,
         )
     }
+    #[cfg(test)]
+    pub(crate) fn mock_indexed(
+        source: SourceId,
+        generation: String,
+        rpc: Arc<dyn Fn(Value) -> Result<Value, String> + Send + Sync>,
+        features: IndexFeatures,
+    ) -> Result<Self, String> {
+        Self::start_with_index(
+            source,
+            Profile::Official,
+            Some(rpc),
+            true,
+            true,
+            Some(generation),
+            None,
+            Some(features),
+        )
+    }
     pub(crate) fn local(recording: crate::local_viewport::Recording) -> Result<Self, String> {
         Self::start(
             recording.source(),

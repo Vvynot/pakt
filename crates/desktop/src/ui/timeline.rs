@@ -506,6 +506,8 @@ pub(super) struct LaneOverlays<'a> {
     pub support_start: f64,
     pub clock_origin: Option<i128>,
     pub preparing: bool,
+    pub has_expander: bool,
+    pub pinned_status_bar: bool,
     pub tooltip: Option<&'a str>,
 }
 
@@ -2144,13 +2146,15 @@ impl Analyzer {
 
         let place_card = |inner_size: Vec2| -> Rect {
             let total = Vec2::new(inner_size.x + pad_x * 2.0, inner_size.y + pad_y * 2.0);
+            let max_x = (max_right - total.x).max(min_left);
             let pos_x = if pointer.x + margin + total.x <= max_right {
-                pointer.x + margin
+                (pointer.x + margin).clamp(min_left, max_x)
             } else {
-                (pointer.x - margin - total.x).max(min_left)
+                (pointer.x - margin - total.x).clamp(min_left, max_x)
             };
-            let max_y = (screen.bottom() - total.y - 8.0).max(screen.top() + 4.0);
-            let pos_y = (pointer.y - 14.0).clamp(rect.top().max(screen.top() + 4.0), max_y);
+            let min_y = rect.top().max(screen.top() + 4.0);
+            let max_y = (screen.bottom() - total.y - 8.0).max(min_y);
+            let pos_y = (pointer.y - 14.0).clamp(min_y, max_y);
             Rect::from_min_size(Pos2::new(pos_x.floor(), pos_y.floor()), total.ceil())
         };
 
@@ -3464,12 +3468,16 @@ impl Analyzer {
                             continue;
                         }
                         let left = if streaming_follow {
-                            // Glide smoothly across edges instead of sticking and popping.
+                            // Glide smoothly across edges while hiding/fading partial glyphs
+                            // so edge-crossing timestamps never slice off leading digits (e.g. `9:41:45`).
                             x - half
                         } else {
                             x.clamp(rect.left() + half, rect.right() - half) - half
                         };
                         let right = left + half * 2.0;
+                        if streaming_follow && (left < rect.left() || right > rect.right()) {
+                            continue;
+                        }
                         if left >= last_label_right + RULER_LABEL_GAP
                             && right + RULER_LABEL_GAP <= end_label_left
                         {
@@ -3478,7 +3486,15 @@ impl Analyzer {
                             } else {
                                 &ruler_painter
                             };
-                            target_painter.galley(Pos2::new(left, label_y), galley, theme::MUTED);
+                            let label_color = if streaming_follow {
+                                let edge_clearance =
+                                    (left - rect.left()).min(rect.right() - right).max(0.0);
+                                let fade = (edge_clearance / 18.0).clamp(0.0, 1.0);
+                                theme::MUTED.gamma_multiply(fade)
+                            } else {
+                                theme::MUTED
+                            };
+                            target_painter.galley(Pos2::new(left, label_y), galley, label_color);
                             last_label_right = right;
                         }
                     }
@@ -3932,6 +3948,33 @@ fn draw_lane(
     let left = track_chart_left(rect);
     let chart = Rect::from_min_max(Pos2::new(left, rect.top()), rect.max);
     let ppp = ui.ctx().pixels_per_point().max(0.1);
+    let label_left = rect.left()
+        + TRACK_LABEL_INSET
+        + if overlays.has_expander {
+            20.0
+        } else {
+            0.0
+        };
+    let label_rail_rect = Rect::from_min_max(rect.min, Pos2::new(left, rect.bottom()));
+    let label_area = Rect::from_min_max(
+        Pos2::new(label_left, rect.top()),
+        Pos2::new(left, rect.bottom()),
+    );
+    let label_response = ui
+        .interact(label_area, outer.id.with("track-label"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !active && label_response.hovered() {
+        painter.rect_filled(
+            label_rail_rect,
+            egui::CornerRadius {
+                nw: 6,
+                sw: 6,
+                ne: 0,
+                se: 0,
+            },
+            theme::ROLL_OVER,
+        );
+    }
     painter.rect_stroke(
         chart,
         6.0,
@@ -3948,28 +3991,32 @@ fn draw_lane(
     let gesture = detail_navigation_input(ui, &response, chart, false);
     let width = (rect.right() - left).max(1.0);
     let span = (range.1 - range.0).max(1e-9);
-    let label_left = rect.left()
-        + TRACK_LABEL_INSET
-        + if matches!(&scope, TrackScope::RecordedName(..)) {
-            20.0
-        } else {
-            0.0
-        };
+    let pin_dot_space = if overlays.pinned_status_bar { 12.0 } else { 0.0 };
     let label_rect = Rect::from_min_max(
         Pos2::new(label_left, rect.top()),
-        Pos2::new((left - 4.0).max(label_left), rect.bottom()),
+        Pos2::new((left - 4.0 - pin_dot_space).max(label_left), rect.bottom()),
     );
+    let primary_text_color = if active || label_response.hovered() {
+        theme::ACCENT_STRONG
+    } else {
+        theme::INK
+    };
     if let TrackScope::App(key) = &scope {
         let accent = app_accent(key);
         painter.rect_filled(
-            Rect::from_min_max(rect.min, Pos2::new(left, rect.bottom())),
-            5.0,
-            with_alpha(accent, 16),
+            label_rail_rect,
+            egui::CornerRadius {
+                nw: 6,
+                sw: 6,
+                ne: 0,
+                se: 0,
+            },
+            with_alpha(accent, if active { 24 } else { 14 }),
         );
         painter.rect_filled(
             Rect::from_min_max(
-                rect.min,
-                Pos2::new((rect.left() + 3.0).min(left), rect.bottom()),
+                rect.min + Vec2::new(0.0, 2.0),
+                Pos2::new((rect.left() + 3.0).min(left), rect.bottom() - 2.0),
             ),
             1.5,
             accent,
@@ -4003,7 +4050,7 @@ fn draw_lane(
                 name_rect,
                 &displayed_name,
                 name_font,
-                theme::INK,
+                primary_text_color,
                 egui::Align::Min,
             );
             if matches!(pid_fit, CompactTrackLabel::Borrowed(_)) {
@@ -4034,15 +4081,28 @@ fn draw_lane(
                 label_rect,
                 &displayed_name,
                 name_font,
-                theme::INK,
+                primary_text_color,
                 egui::Align::Min,
             );
         }
     } else if let Some((first, second)) = label.split_once("\n↔ ") {
         painter.rect_filled(
-            Rect::from_min_max(rect.min, Pos2::new(left, rect.bottom())),
-            5.0,
-            with_alpha(theme::ACCENT, 16),
+            label_rail_rect,
+            egui::CornerRadius {
+                nw: 6,
+                sw: 6,
+                ne: 0,
+                se: 0,
+            },
+            with_alpha(theme::ACCENT, if active { 24 } else { 14 }),
+        );
+        painter.rect_filled(
+            Rect::from_min_max(
+                rect.min + Vec2::new(0.0, 2.0),
+                Pos2::new((rect.left() + 3.0).min(left), rect.bottom() - 2.0),
+            ),
+            1.5,
+            theme::ACCENT,
         );
         let second = format!("↔ {second}");
         let font = egui::FontId::proportional(11.5);
@@ -4059,38 +4119,69 @@ fn draw_lane(
                 ),
                 &display,
                 font.clone(),
-                theme::INK,
+                primary_text_color,
                 egui::Align::Min,
             );
         }
-    } else if overlays.preparing {
-        let middle = label_rect.center().y;
-        theme::line(
-            &painter,
-            Rect::from_min_max(label_rect.min, Pos2::new(label_rect.right(), middle)),
-            label,
-            egui::FontId::proportional(11.0),
-            theme::INK,
-            egui::Align::Min,
-        );
-        theme::line(
-            &painter,
-            Rect::from_min_max(Pos2::new(label_rect.left(), middle), label_rect.max),
-            crate::i18n::tr(ui.ctx(), "Preparing", "准备中"),
-            egui::FontId::proportional(10.0),
-            theme::MUTED,
-            egui::Align::Min,
-        );
     } else {
-        let font = egui::FontId::proportional(11.0);
-        let displayed = compact_track_label(&painter, label, label_rect.width(), &font);
-        theme::line(
-            &painter,
-            label_rect,
-            &displayed,
-            font,
-            theme::INK,
-            egui::Align::Min,
+        if matches!(&scope, TrackScope::Custom(_)) {
+            painter.rect_filled(
+                label_rail_rect,
+                egui::CornerRadius {
+                    nw: 6,
+                    sw: 6,
+                    ne: 0,
+                    se: 0,
+                },
+                with_alpha(theme::ACCENT, if active { 22 } else { 10 }),
+            );
+            painter.rect_filled(
+                Rect::from_min_max(
+                    rect.min + Vec2::new(0.0, 2.0),
+                    Pos2::new((rect.left() + 3.0).min(left), rect.bottom() - 2.0),
+                ),
+                1.5,
+                theme::ACCENT,
+            );
+        }
+        if overlays.preparing {
+            let middle = label_rect.center().y;
+            let font = egui::FontId::proportional(11.0);
+            let displayed = compact_track_label(&painter, label, label_rect.width(), &font);
+            theme::line(
+                &painter,
+                Rect::from_min_max(label_rect.min, Pos2::new(label_rect.right(), middle)),
+                &displayed,
+                font,
+                primary_text_color,
+                egui::Align::Min,
+            );
+            theme::line(
+                &painter,
+                Rect::from_min_max(Pos2::new(label_rect.left(), middle), label_rect.max),
+                crate::i18n::tr(ui.ctx(), "Preparing", "准备中"),
+                egui::FontId::proportional(10.0),
+                theme::MUTED,
+                egui::Align::Min,
+            );
+        } else {
+            let font = egui::FontId::proportional(11.0);
+            let displayed = compact_track_label(&painter, label, label_rect.width(), &font);
+            theme::line(
+                &painter,
+                label_rect,
+                &displayed,
+                font,
+                primary_text_color,
+                egui::Align::Min,
+            );
+        }
+    }
+    if overlays.pinned_status_bar && left > rect.left() + 16.0 {
+        painter.circle_filled(
+            Pos2::new(left - 8.0, rect.center().y),
+            3.0,
+            theme::ACTIVE,
         );
     }
     let end = overlays.follow_end.map_or(rect.right(), |end| {
@@ -4244,11 +4335,6 @@ fn draw_lane(
     } else {
         None
     };
-    let label_area = Rect::from_min_max(
-        Pos2::new(label_left, rect.top()),
-        Pos2::new(left, rect.bottom()),
-    );
-    let label_response = ui.interact(label_area, outer.id.with("track-label"), Sense::click());
     let mut menu_action = None;
     if let TrackScope::Custom(id) = scope {
         let mut show_custom_menu = |ui: &mut egui::Ui| {
@@ -7403,5 +7489,79 @@ mod indexed_tests {
             "最新 label ({latest_rect:?}) must not overlap selection duration pill ({pill_rect:?})"
         );
         set_remote_timeline_frame(&ctx, None);
+    }
+
+    #[test]
+    fn hover_hud_does_not_panic_in_short_or_narrow_windows() {
+        let ctx = egui::Context::default();
+        let app = Analyzer::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        let origin = 1_700_000_000_000_000_000i128;
+        let mut source = RemoteTimelineFrame::new(origin, (0.0, 10.0), Some(10.0));
+        source.is_local_paged = true;
+        source.detail = Some(TimelineProtocolBins {
+            wire_bytes: None,
+            origin_ns: origin,
+            start_ns: origin,
+            end_ns: origin + 10_000_000_000,
+            width_ns: 1_000_000_000,
+            bins: 10,
+            protocols: vec![
+                ("TCP".into(), vec![5; 10]),
+                ("UDP".into(), vec![3; 10]),
+                ("DNS".into(), vec![2; 10]),
+                ("TLS".into(), vec![1; 10]),
+                ("QUIC".into(), vec![1; 10]),
+            ]
+            .into(),
+        });
+        let grid = plot_ui::stable_grid((0.0, 10.0), 10);
+
+        for (screen_size, chart_rect, pointer) in [
+            (
+                egui::vec2(600.0, 120.0),
+                Rect::from_min_max(Pos2::new(60.0, 90.0), Pos2::new(580.0, 118.0)),
+                Pos2::new(200.0, 104.0),
+            ),
+            (
+                egui::vec2(120.0, 120.0),
+                Rect::from_min_max(Pos2::new(60.0, 90.0), Pos2::new(112.0, 118.0)),
+                Pos2::new(86.0, 104.0),
+            ),
+        ] {
+            let mut hovered = false;
+            for _ in 0..2 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen_size)),
+                        events: vec![egui::Event::PointerMoved(pointer)],
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::NONE)
+                            .show(ctx, |ui| {
+                                let response = ui.allocate_rect(chart_rect, egui::Sense::hover());
+                                if response.hover_pos().is_some() {
+                                    hovered = true;
+                                }
+                                app.show_detail_crosshair_hud(
+                                    ui,
+                                    chart_rect,
+                                    (0.0, 10.0),
+                                    grid,
+                                    &response,
+                                    Some(&source),
+                                    false,
+                                    None,
+                                );
+                            });
+                    },
+                );
+            }
+            assert!(
+                hovered,
+                "chart rect {chart_rect:?} must register hover for pointer {pointer:?}"
+            );
+        }
     }
 }

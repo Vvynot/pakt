@@ -219,6 +219,36 @@ impl Analyzer {
             || self.managed_capture_busy()
             || !self.analysis_report_jobs.is_empty()
     }
+    fn open_external_capture_path(&mut self, path: PathBuf, ctx: &egui::Context) {
+        self.remote.open = false;
+        if self.capture_busy() {
+            self.status = crate::i18n::tr(
+                ctx,
+                "Stop capture before opening a capture file.",
+                "请先停止采集并等待数据处理完成，再打开抓包文件。",
+            )
+            .into();
+            return;
+        }
+        if self.open_rx.is_some() || self.indexed_save_rx.is_some() || self.capture_save.is_some() {
+            self.status = crate::i18n::tr(
+                ctx,
+                "Another file operation is in progress; please wait.",
+                "正在处理当前文件任务，请稍候。",
+            )
+            .into();
+            return;
+        }
+        if self.pending.is_some() {
+            return;
+        }
+        self.pending_dropped_open = Some(path);
+        self.request_action(Action::OpenDropped, ctx);
+        if !matches!(self.pending, Some(Action::OpenDropped)) {
+            self.pending_dropped_open = None;
+        }
+        ctx.request_repaint();
+    }
 }
 impl SharedAnalyzer {
     pub(super) fn update_menu(&mut self, ctx: &egui::Context) -> bool {
@@ -324,6 +354,7 @@ impl SharedAnalyzer {
         if effects.front
             || effects.minute
             || effects.open_page.is_some()
+            || effects.open_file.is_some()
             || effects.focus_watch_rule.is_some()
         {
             self.reveal_mac_workbench(ctx);
@@ -361,6 +392,9 @@ impl SharedAnalyzer {
                     _ => inspector_ui::AnalysisMode::Topology,
                 },
             );
+        }
+        if let Some(path) = effects.open_file {
+            local.open_external_capture_path(PathBuf::from(path), ctx);
         }
         let mut tracks_changed = local.apply_unpinned_watch_ids(&effects.unpinned_watch_ids);
         tracks_changed |= local.apply_menu_pinned_rules(&effects.menu_pinned_rules);
@@ -460,7 +494,13 @@ impl SharedAnalyzer {
             crate::platform_window::cancel_close_and_reveal(ctx);
             return true;
         }
+        let should_quit_resident = !local.remote.has_pending_download()
+            && local.remote.background_recording_known().is_none()
+            && (!settings.show_menu_bar || settings.idle_close == presentation::IdleClose::QuitApp);
         if client.can_close && !blocked {
+            if !client.close_is_detach && should_quit_resident {
+                let _ = client.request_quit();
+            }
             local.unsaved = false;
             local.pending = None;
             local.drawer_presenter.shutdown();
@@ -481,9 +521,7 @@ impl SharedAnalyzer {
             && !blocked
             && !local.unsaved
             && local.pending.is_none()
-            && !local.remote.has_pending_download()
-            && local.remote.background_recording_known().is_none()
-            && (!settings.show_menu_bar || settings.idle_close == presentation::IdleClose::QuitApp)
+            && should_quit_resident
         {
             let _ = client.request_quit();
         }
@@ -736,3 +774,261 @@ impl SharedAnalyzer {
 #[cfg(feature = "qa-resident")]
 #[path = "menu_check.rs"]
 mod menu_check;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_shared(
+        idle_close: presentation::IdleClose,
+        show_menu_bar: bool,
+    ) -> (egui::Context, SharedAnalyzer, crate::resident::TestParent) {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut shared = SharedAnalyzer::new(&cc);
+        presentation::change(&ctx, |s| {
+            s.idle_close = idle_close;
+            s.show_menu_bar = show_menu_bar;
+        });
+        let (client, parent) = crate::resident::Client::test_pair_with_parent();
+        shared.local.capture.companion = Some(client);
+        (ctx, shared, parent)
+    }
+
+    fn has_close_cmd(out: &egui::FullOutput) -> bool {
+        out.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|c| matches!(c, egui::ViewportCommand::Close))
+    }
+
+    #[test]
+    fn idle_close_quit_app_quits_resident_across_modal_close_paths_but_not_detach() {
+        // 1. Stop & Save (stop_then_close) under IdleClose::QuitApp quits resident parent.
+        {
+            let (ctx, mut shared, parent) = test_shared(presentation::IdleClose::QuitApp, true);
+            parent.send_live("s-save");
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                assert!(!shared.update_menu(ctx));
+            });
+            shared
+                .local
+                .capture
+                .companion
+                .as_mut()
+                .unwrap()
+                .stop_then_close()
+                .unwrap();
+            parent.send_settled_stop("s-save", Some(PathBuf::from("/tmp/saved.pcapng")), 1);
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                assert!(shared.update_menu(ctx));
+            });
+            assert!(has_close_cmd(&out));
+            shared
+                .local
+                .capture
+                .companion
+                .as_ref()
+                .unwrap()
+                .mark()
+                .unwrap();
+            let cmds = parent.collect_commands_until_mark();
+            assert!(
+                cmds.contains(&"Quit"),
+                "stop_then_close under QuitApp must send Quit, got {cmds:?}"
+            );
+        }
+
+        // 2. Stop & Discard (stop_discard_then_close) under IdleClose::QuitApp quits resident parent.
+        {
+            let (ctx, mut shared, parent) = test_shared(presentation::IdleClose::QuitApp, true);
+            parent.send_live("s-discard");
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                assert!(!shared.update_menu(ctx));
+            });
+            shared
+                .local
+                .capture
+                .companion
+                .as_mut()
+                .unwrap()
+                .stop_discard_then_close()
+                .unwrap();
+            parent.send_settled_stop("s-discard", None, 1);
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                assert!(shared.update_menu(ctx));
+            });
+            assert!(has_close_cmd(&out));
+            shared
+                .local
+                .capture
+                .companion
+                .as_ref()
+                .unwrap()
+                .mark()
+                .unwrap();
+            let cmds = parent.collect_commands_until_mark();
+            assert!(
+                cmds.contains(&"Quit"),
+                "stop_discard_then_close under QuitApp must send Quit, got {cmds:?}"
+            );
+        }
+
+        // 3. Stopped recording modal close (close_stopped) under IdleClose::QuitApp quits resident parent.
+        {
+            let (ctx, mut shared, parent) = test_shared(presentation::IdleClose::QuitApp, true);
+            let ticket = {
+                let client = shared.local.capture.companion.as_mut().unwrap();
+                client.test_set_stopped_session("s-stopped");
+                client.close_stopped("s-stopped".into()).unwrap();
+                client.close_ticket.unwrap()
+            };
+            parent.send_forgotten(ticket);
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                assert!(shared.update_menu(ctx));
+            });
+            assert!(has_close_cmd(&out));
+            shared
+                .local
+                .capture
+                .companion
+                .as_ref()
+                .unwrap()
+                .mark()
+                .unwrap();
+            let cmds = parent.collect_commands_until_mark();
+            assert!(
+                cmds.contains(&"Quit"),
+                "close_stopped under QuitApp must send Quit, got {cmds:?}"
+            );
+        }
+
+        // 4. Direct Action::Close fallthrough (after Save & Close / Don't Save & Close) quits resident parent.
+        {
+            let (ctx, mut shared, parent) = test_shared(presentation::IdleClose::QuitApp, true);
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                shared.local.execute_action(Action::Close, ctx);
+            });
+            assert!(has_close_cmd(&out));
+            shared
+                .local
+                .capture
+                .companion
+                .as_ref()
+                .unwrap()
+                .mark()
+                .unwrap();
+            let cmds = parent.collect_commands_until_mark();
+            assert!(
+                cmds.contains(&"Quit"),
+                "Action::Close under QuitApp must send Quit, got {cmds:?}"
+            );
+        }
+
+        // 5. Detach to Menu Bar (Closing::Background) under IdleClose::QuitApp must NOT quit resident parent.
+        {
+            let (ctx, mut shared, parent) = test_shared(presentation::IdleClose::QuitApp, true);
+            parent.send_live("s-detach");
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                assert!(!shared.update_menu(ctx));
+            });
+            let ticket = {
+                let client = shared.local.capture.companion.as_mut().unwrap();
+                client.detach(None).unwrap();
+                client.suspend.unwrap()
+            };
+            parent.send_suspended(ticket);
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                assert!(shared.update_menu(ctx));
+            });
+            assert!(has_close_cmd(&out));
+            shared
+                .local
+                .capture
+                .companion
+                .as_ref()
+                .unwrap()
+                .mark()
+                .unwrap();
+            let cmds = parent.collect_commands_until_mark();
+            assert!(
+                !cmds.contains(&"Quit"),
+                "detach to menu bar must never send Quit, got {cmds:?}"
+            );
+        }
+
+        // 6. Stop & Save under IdleClose::HideToTray with menu bar visible must NOT quit resident parent.
+        {
+            let (ctx, mut shared, parent) = test_shared(presentation::IdleClose::HideToTray, true);
+            parent.send_live("s-keep-bar");
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                assert!(!shared.update_menu(ctx));
+            });
+            shared
+                .local
+                .capture
+                .companion
+                .as_mut()
+                .unwrap()
+                .stop_then_close()
+                .unwrap();
+            parent.send_settled_stop("s-keep-bar", Some(PathBuf::from("/tmp/saved2.pcapng")), 1);
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                assert!(shared.update_menu(ctx));
+            });
+            assert!(has_close_cmd(&out));
+            shared
+                .local
+                .capture
+                .companion
+                .as_ref()
+                .unwrap()
+                .mark()
+                .unwrap();
+            let cmds = parent.collect_commands_until_mark();
+            assert!(
+                !cmds.contains(&"Quit"),
+                "HideToTray with show_menu_bar must keep resident alive, got {cmds:?}"
+            );
+        }
+
+        // 7. Action::Close when show_menu_bar == false quits resident parent even under HideToTray.
+        {
+            let (ctx, mut shared, parent) = test_shared(presentation::IdleClose::HideToTray, false);
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                shared.local.execute_action(Action::Close, ctx);
+            });
+            assert!(has_close_cmd(&out));
+            shared
+                .local
+                .capture
+                .companion
+                .as_ref()
+                .unwrap()
+                .mark()
+                .unwrap();
+            let cmds = parent.collect_commands_until_mark();
+            assert!(
+                cmds.contains(&"Quit"),
+                "Action::Close with show_menu_bar=false must send Quit, got {cmds:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn open_file_snapshot_routes_to_local_and_respects_unsaved_guard() {
+        let (ctx, mut shared, parent) = test_shared(presentation::IdleClose::HideToTray, true);
+        shared.local.remote.open = true;
+        shared.local.unsaved = true;
+        parent.send_open_file("/tmp/finder-open.pcapng", 1);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            assert!(!shared.update_menu(ctx));
+        });
+        assert!(!shared.local.remote.open);
+        assert!(matches!(shared.local.pending, Some(Action::OpenDropped)));
+        assert_eq!(
+            shared.local.pending_dropped_open,
+            Some(PathBuf::from("/tmp/finder-open.pcapng"))
+        );
+    }
+}

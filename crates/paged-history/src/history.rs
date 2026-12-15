@@ -788,6 +788,25 @@ impl Writer {
         Ok((writer, recording))
     }
 
+    pub(crate) fn create_located_in_existing(
+        directory: &Path,
+        format: &str,
+        copy: impl FnOnce() -> Result<Recording>,
+    ) -> Result<(Self, Recording)> {
+        let metadata = std::fs::symlink_metadata(directory)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err("scratch directory must be a regular non-symlink directory".into());
+        }
+        let recording = copy()?;
+        let writer = Self::initialize(
+            directory,
+            format,
+            WriteKind::Import,
+            Some(recording.identity()),
+        )?;
+        Ok((writer, recording))
+    }
+
     pub(crate) fn create_active_located(directory: &Path) -> Result<Self> {
         create_private_directory(directory)?;
         let mut writer = Self::initialize(directory, "pcapng", WriteKind::Live, None)?;

@@ -877,6 +877,50 @@ impl Agent {
         ))
     }
 
+    #[cfg(any(target_os = "linux", target_os = "windows", test))]
+    fn reclaim_finished_active(&self, registry: &mut Registry) -> Result<(), RpcError> {
+        if let Some(active) = &registry.active {
+            if !active.worker.is_finished() {
+                return Err(RpcError::new("busy", "another capture is active"));
+            }
+        }
+        let Some(completed) = registry.active.take() else {
+            return Ok(());
+        };
+        let panicked = completed.worker.join().is_err();
+        if let Some(session) = registry.sessions.get_mut(&completed.id) {
+            if panicked || session.state.active() {
+                if session.state.active() {
+                    session.observed_uncommitted = None;
+                }
+                session.state = State::Failed;
+                if session.stop_reason.is_none() {
+                    session.stop_reason = Some("capture_error".into());
+                }
+                if session.message.is_none() {
+                    session.message = Some(if panicked {
+                        "capture worker panicked".into()
+                    } else {
+                        "capture worker exited unexpectedly".into()
+                    });
+                }
+                if session.ended_ns.is_none() {
+                    session.ended_ns = Some(now_ns());
+                }
+                let path = self.root.join(&completed.id);
+                session.used_bytes = record_usage(&path.join("records")).ok();
+                if let Err(error) = persist(&path, session) {
+                    session.recovery_state = Some(RecoveryState::ReceiptNotPersisted);
+                    session.message = Some(format!(
+                        "capture worker failed and receipt could not be persisted: {}",
+                        error.message
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(target_os = "windows")]
     fn start(&self, args: StartArgs) -> Result<Value, RpcError> {
         use protocol_analyzer_core::windows::{
@@ -901,17 +945,7 @@ impl Agent {
         if registry.shutting_down {
             return Err(RpcError::new("busy", "agent is stopping"));
         }
-        if let Some(active) = &registry.active {
-            if find(&registry, &active.id)?.state.active() || !active.worker.is_finished() {
-                return Err(RpcError::new("busy", "another capture is active"));
-            }
-        }
-        if let Some(completed) = registry.active.take() {
-            completed
-                .worker
-                .join()
-                .map_err(|_| RpcError::new("capture_error", "previous capture worker panicked"))?;
-        }
+        self.reclaim_finished_active(&mut registry)?;
         let (quota, source) = self.prepare_capture(&mut registry, &args.session_id, || {
             if !self.allowed_interface(&args.interface) {
                 return Err(RpcError::new(
@@ -1031,17 +1065,7 @@ impl Agent {
         if registry.shutting_down {
             return Err(RpcError::new("busy", "agent is stopping"));
         }
-        if let Some(active) = &registry.active {
-            if find(&registry, &active.id)?.state.active() || !active.worker.is_finished() {
-                return Err(RpcError::new("busy", "another capture is active"));
-            }
-        }
-        if let Some(completed) = registry.active.take() {
-            completed
-                .worker
-                .join()
-                .map_err(|_| RpcError::new("capture_error", "previous capture worker panicked"))?;
-        }
+        self.reclaim_finished_active(&mut registry)?;
         let (quota, source) = self.prepare_capture(&mut registry, &args.session_id, || {
             if !self.allowed_interface(&args.interface) {
                 return Err(RpcError::new(
@@ -1293,15 +1317,13 @@ fn private_dir(path: &Path) -> io::Result<()> {
 #[cfg(windows)]
 fn private_dir(path: &Path) -> io::Result<()> {
     match fs::create_dir(path) {
-        Ok(()) => Ok(()),
-        Err(error)
-            if error.kind() == io::ErrorKind::AlreadyExists
-                && fs::symlink_metadata(path)?.is_dir() =>
-        {
-            Ok(())
-        }
-        Err(error) => Err(error),
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(error) => return Err(error),
     }
+    wire::ensure_windows_regular_dir(path)?;
+    wire::harden_windows_owner_only_acl(path)?;
+    Ok(())
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -1312,7 +1334,10 @@ fn create_exclusive_private_dir(path: &Path) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        fs::create_dir(path)
+        fs::create_dir(path)?;
+        wire::ensure_windows_regular_dir(path)?;
+        wire::harden_windows_owner_only_acl(path)?;
+        Ok(())
     }
 }
 
@@ -1508,7 +1533,19 @@ fn add_bytes(a: u64, b: u64) -> Result<u64, RpcError> {
 }
 
 fn checked_directory(path: &Path) -> io::Result<()> {
-    if !fs::symlink_metadata(path)?.is_dir() {
+    let metadata = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refusing to use a reparse point as a capture directory",
+            ));
+        }
+    }
+    if !metadata.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "capture path is not a directory",
@@ -2000,7 +2037,8 @@ fn capture_windows(
                 thread::sleep(sleep_for);
             }
         } else {
-            for frame in drained {
+            let mut iter = drained.into_iter();
+            while let Some(frame) = iter.next() {
                 let timestamp = frame.observation.timestamp_ticks.unwrap_or_else(now_ns);
                 let data = &frame.observation.data;
                 if store.would_rotate(data.len()) {
@@ -2013,7 +2051,8 @@ fn capture_windows(
                             true,
                         ) {
                             storage_failed = true;
-                            session.observed_uncommitted = Some(store.pending_count() as u64 + 1);
+                            session.observed_uncommitted =
+                                Some(store.pending_count() as u64 + 1 + iter.len() as u64);
                             break 'outer Err(error);
                         }
                         publish(&registry, &committed);
@@ -2022,7 +2061,8 @@ fn capture_windows(
                     } else if committed.packets != durable_committed.packets {
                         if let Err(error) = store.sync_committed().map_err(RpcError::from) {
                             storage_failed = true;
-                            session.observed_uncommitted = Some(1);
+                            session.observed_uncommitted =
+                                Some(store.pending_count() as u64 + 1 + iter.len() as u64);
                             break 'outer Err(error);
                         }
                         durable_committed.clone_from(&committed);
@@ -2056,13 +2096,15 @@ fn capture_windows(
                             true,
                         ) {
                             storage_failed = true;
-                            session.observed_uncommitted = Some(store.pending_count() as u64 + 1);
+                            session.observed_uncommitted =
+                                Some(store.pending_count() as u64 + 1 + iter.len() as u64);
                             break 'outer Err(commit_error);
                         }
                     } else if !matches!(error, StoreError::Quota) {
                         storage_failed = true;
                     }
-                    session.observed_uncommitted = Some(store.pending_count() as u64 + 1);
+                    session.observed_uncommitted =
+                        Some(store.pending_count() as u64 + 1 + iter.len() as u64);
                     break 'outer Err(error.into());
                 }
                 pending_bytes += data.len() + 16;
@@ -4288,6 +4330,95 @@ mod tests {
         assert!(!valid_interface("raw:192.168.1.1\\bad"));
         assert!(!valid_interface("raw:192.168.1.1 (Wi-Fi)"));
         assert!(!valid_interface("eth0\n"));
+    }
+
+    #[test]
+    fn panicked_capture_worker_reclaims_busy_state_and_persists_failed_receipt() {
+        let temp = std::env::temp_dir().join(format!(
+            "pa-panic-recover-{}-{}",
+            std::process::id(),
+            now_ns()
+        ));
+        private_dir(&temp).unwrap();
+        let limits = Limits {
+            quota: 168_000,
+            segment: 80_000,
+            auto_prune_stopped: true,
+            #[cfg(unix)]
+            keep_stopped_index: true,
+        };
+        let agent = Agent::open(&temp, limits, vec!["lo".into()]).unwrap();
+        let dir = agent.root.join("panicked-cap");
+        private_dir(&dir).unwrap();
+        let records = dir.join("records");
+        let _store = Store::open(&records, limits.quota, limits.segment).unwrap();
+        drop(_store);
+
+        let mut session = Session::running("panicked-cap".into(), "lo".into(), limits.quota, None);
+        session.generation = Some(new_generation().unwrap());
+        persist(&dir, &session).unwrap();
+
+        // 1. While a worker is still running, reclaim_finished_active must return "busy".
+        let release = Arc::new(AtomicBool::new(false));
+        let release_worker = Arc::clone(&release);
+        let running_worker = std::thread::spawn(move || {
+            while !release_worker.load(Ordering::Acquire) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("simulated capture worker panic");
+        });
+        {
+            let mut registry = lock(&agent.registry).unwrap();
+            registry.sessions.insert("panicked-cap".into(), session);
+            registry.active = Some(Active {
+                id: "panicked-cap".into(),
+                cancel: Arc::new(AtomicBool::new(false)),
+                worker: running_worker,
+            });
+            assert_eq!(
+                agent.reclaim_finished_active(&mut registry).unwrap_err().code,
+                "busy"
+            );
+        }
+
+        // 2. Let the worker panic and finish, then verify recovery clears "busy" and persists Failed.
+        release.store(true, Ordering::Release);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let finished = lock(&agent.registry)
+                .unwrap()
+                .active
+                .as_ref()
+                .is_some_and(|active| active.worker.is_finished());
+            if finished {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "panicking worker did not finish in time"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        {
+            let mut registry = lock(&agent.registry).unwrap();
+            agent.reclaim_finished_active(&mut registry).unwrap();
+            assert!(registry.active.is_none());
+            let failed = registry.sessions.get("panicked-cap").unwrap();
+            assert!(failed.state == State::Failed);
+            assert_eq!(failed.stop_reason.as_deref(), Some("capture_error"));
+            assert_eq!(failed.message.as_deref(), Some("capture worker panicked"));
+            assert_eq!(failed.observed_uncommitted, None);
+            assert!(failed.ended_ns.is_some());
+        }
+
+        let persisted: Session =
+            serde_json::from_slice(&fs::read(dir.join("session.json")).unwrap()).unwrap();
+        assert!(persisted.state == State::Failed);
+        assert_eq!(persisted.message.as_deref(), Some("capture worker panicked"));
+
+        drop(agent);
+        fs::remove_dir_all(temp).unwrap();
     }
 }
 

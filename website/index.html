@@ -96,7 +96,7 @@
         <div class="hero-copy">
           <a class="version-pill" href="https://github.com/Vvynot/pakt/releases/latest" target="_blank" rel="noopener noreferrer">
             <span class="pulse-dot" aria-hidden="true"></span>
-            <span class="mono" data-i18n="versionPill">v0.21.14 · Open Source · Rust</span>
+            <span class="mono" data-i18n="versionPill">v0.21.15 · Open Source · Rust</span>
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
           </a>
 
@@ -532,7 +532,7 @@
                 <td class="mono">PktMon L2 + SIO_RCVALL</td>
                 <td data-i18n="matWinAttr">Socket &amp; flow correlation</td>
                 <td data-i18n="matWinResident">Native Win32 System Tray</td>
-                <td><span class="badge-ok" data-i18n="matNone">None (No Npcap)</span></td>
+                <td><span class="badge-ok" data-i18n="matNoneNoNpcap">None (No Npcap)</span></td>
               </tr>
               <tr>
                 <td><strong>Linux</strong> <span class="mono muted-tag">x64 / arm64</span></td>
@@ -559,7 +559,7 @@
           <div class="install-panel is-active" data-os-panel="macos" role="tabpanel">
             <div class="install-top">
               <div>
-                <h3 data-i18n="instMacTitle">macOS Desktop Bundle (Apple Silicon &amp; Intel)</h3>
+                <h3 data-i18n="instMacTitle">macOS (Apple Silicon) Desktop Bundle</h3>
                 <p data-i18n="instMacDesc">Download the latest release bundle or build locally with Metal GPU acceleration. Supports native PKTAP live capture with per-app attribution and a macOS Menu Bar monitor.</p>
               </div>
               <a class="btn btn-primary btn-sm" href="https://github.com/Vvynot/pakt/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="instDownloadRelease">Download Latest Release →</a>
@@ -599,14 +599,14 @@ cargo run --release -p protocol-analyzer-desktop --features metal-renderer</code
                 </button>
               </div>
               <pre><code id="code-windows"># List PktMon L2 &amp; SIO_RCVALL interfaces
-.\protocol-analyzer-cli.exe interfaces
+.\tools\pakt-cli.exe interfaces
 
 # Launch the portable desktop workbench
-.\protocol-analyzer-desktop.exe</code></pre>
+.\Pakt.exe</code></pre>
             </div>
             <div class="perm-note">
               <strong data-i18n="permHeading">Capture Permissions:</strong>
-              <span data-i18n="permWin">Run elevated (Administrator) when starting live PktMon L2 or raw socket capture. Offline PCAP / PCAPNG inspection runs as a standard user.</span>
+              <span data-i18n="permWin"><code>Pakt.exe</code> requests UAC Administrator elevation on launch so live PktMon L2 and raw socket capture work immediately; <code>.\tools\pakt-cli.exe</code> runs unelevated for offline PCAP / PCAPNG inspection.</span>
               <a href="https://github.com/Vvynot/pakt/blob/main/docs/capture-permissions.md" target="_blank" rel="noopener noreferrer" data-i18n="permReadMore">Read permissions guide →</a>
             </div>
           </div>
@@ -627,13 +627,13 @@ cargo run --release -p protocol-analyzer-desktop --features metal-renderer</code
                   <span data-i18n="copyLabel">Copy</span>
                 </button>
               </div>
-              <pre><code id="code-linux">sudo setcap cap_net_raw,cap_net_admin=eip ./target/release/protocol-analyzer-cli
+              <pre><code id="code-linux">sudo setcap cap_net_raw=ep ./target/release/protocol-analyzer-cli
 ./target/release/protocol-analyzer-cli interfaces
 ./target/release/protocol-analyzer-cli capture eth0 30 capture.pcap</code></pre>
             </div>
             <div class="perm-note">
               <strong data-i18n="permHeading">Capture Permissions:</strong>
-              <span data-i18n="permLinux">Grant <code>cap_net_raw,cap_net_admin=eip</code> to the capture binary or agent so the desktop workbench never runs as root.</span>
+              <span data-i18n="permLinux">Grant <code>cap_net_raw=ep</code> to the capture binary or agent so the desktop workbench never runs as root.</span>
               <a href="https://github.com/Vvynot/pakt/blob/main/docs/capture-permissions.md" target="_blank" rel="noopener noreferrer" data-i18n="permReadMore">Read permissions guide →</a>
             </div>
           </div>
@@ -656,12 +656,12 @@ cargo run --release -p protocol-analyzer-desktop --features metal-renderer</code
               </div>
               <pre><code id="code-ssh"># On the remote Linux host (or cross-compile &amp; scp)
 cargo build --release -p protocol-analyzer-agent
-sudo setcap cap_net_raw,cap_net_admin=eip target/release/protocol-analyzer-agent
+sudo setcap cap_net_raw=ep target/release/protocol-analyzer-agent
 
 # Then connect from Pakt Desktop → Source → Remote SSH Host</code></pre>
             </div>
             <div class="perm-note">
-              <strong data-i18n="permHeading">Security Model:</strong>
+              <strong data-i18n="secModelHeading">Security Model:</strong>
               <span data-i18n="permSsh">Authenticates exclusively via your existing SSH keys and OpenSSH config; the agent speaks JSON-framed RPC on stdin/stdout and binds no network sockets.</span>
             </div>
           </div>
@@ -688,7 +688,7 @@ cargo test --workspace
 cargo build --release --workspace</code></pre>
             </div>
             <div class="perm-note">
-              <strong data-i18n="permHeading">Dual Licensed:</strong>
+              <strong data-i18n="dualLicenseHeading">Dual Licensed:</strong>
               <span data-i18n="permSource">Available under both MIT and Apache-2.0 licenses. Zero proprietary blobs or cloud telemetry.</span>
             </div>
           </div>
@@ -794,7 +794,7 @@ cargo build --release --workspace</code></pre>
               <rect width="304" height="148" rx="16" class="arch-box arch-box-hero"/>
               <text x="20" y="28" class="arch-crate-badge arch-crate-badge-blue">crates/desktop</text>
               <text x="20" y="54" class="arch-node-title">120 fps Workbench UI</text>
-              <text x="20" y="75" class="arch-node-sub">egui / wgpu (Metal · DX12 · Vulkan)</text>
+              <text x="20" y="75" class="arch-node-sub">egui / eframe (OpenGL · optional Metal wgpu)</text>
               <line x1="20" y1="90" x2="284" y2="90" stroke="var(--hairline)" stroke-width="1"/>
               <text x="20" y="110" class="arch-node-sub">• Synchronized Log/Linear Timeline</text>
               <text x="20" y="126" class="arch-node-sub">• Bipartite Topology &amp; Byte Inspector</text>

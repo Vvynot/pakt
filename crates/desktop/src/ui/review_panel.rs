@@ -87,100 +87,15 @@ pub(super) fn draw(
         crate::i18n::t(lang, "Current Window", "当前视窗")
     };
     let range = format!(
-        "{} – {}",
+        "{}–{}",
         stamp(scope.start_ns),
         stamp(scope.end_ns.saturating_sub(1))
     );
     let pages = page.total().div_ceil(PAGE as u64).max(1);
     let live = key.live && !key.selection;
-    ui.horizontal(|ui| {
-        theme::controls::compact_row(ui);
-        ui.spacing_mut().item_spacing.x = theme::CONTROL_GAP;
-        crate::theme::controls::combo("diagnostic-range")
-            .width(142.)
-            .truncate()
-            .selected_text(label)
-            .show_ui(ui, |ui| {
-                for (wide, name) in [
-                    (
-                        false,
-                        if has_selection {
-                            crate::i18n::t(lang, "Selection", "当前选区")
-                        } else {
-                            crate::i18n::t(lang, "Current Window", "当前视窗")
-                        },
-                    ),
-                    (true, crate::i18n::t(lang, "Full Capture", "整段录制")),
-                ] {
-                    if ui.selectable_label(wide == state.whole, name).clicked()
-                        && wide != state.whole
-                    {
-                        action = Some(Action::All);
-                    }
-                }
-            });
-        if ui.available_width() > 590. {
-            ui.label(
-                RichText::new(&range)
-                    .font(theme::numeric(12.0))
-                    .color(theme::MUTED),
-            );
-        }
-        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = theme::DENSE_GAP;
-            if ui
-                .add_enabled(
-                    complete && u64::from(view.page) + 1 < pages,
-                    theme::compact_button(crate::i18n::t(lang, "Next", "下一页")),
-                )
-                .clicked()
-            {
-                action = Some(Action::Page(view.page + 1))
-            }
-            ui.add_sized(
-                [70., theme::COMPACT_HEIGHT],
-                egui::Label::new(
-                    RichText::new(format!("{} / {pages}", view.page + 1))
-                        .font(theme::numeric(12.0))
-                        .color(theme::MUTED),
-                )
-                .halign(Align::Center)
-                .truncate(),
-            );
-            if ui
-                .add_enabled(
-                    view.page > 0,
-                    theme::compact_button(crate::i18n::t(lang, "Prev", "上一页")),
-                )
-                .clicked()
-            {
-                action = Some(Action::Page(view.page - 1))
-            }
-            if live && ui.available_width() > 84. {
-                if ui
-                    .add(theme::compact_button(if state.frozen {
-                        crate::i18n::t(lang, "Resume", "继续更新")
-                    } else {
-                        crate::i18n::t(lang, "Freeze", "固定结果")
-                    }))
-                    .clicked()
-                {
-                    action = Some(Action::Freeze)
-                }
-            }
-            if (live || state.frozen)
-                && ui.available_width() > 66.
-                && ui
-                    .add(theme::compact_button(crate::i18n::t(lang, "Refresh", "刷新")))
-                    .clicked()
-            {
-                action = Some(Action::Refresh)
-            }
-        });
-    });
-    ui.add_space(2.);
+    let pending_frames = latest_through.saturating_sub(scope.through_id);
     let status = if !complete {
-        let pct = (100. * c.checked as f64 / scope.through_id as f64).min(99.);
+        let pct = (100. * c.checked as f64 / scope.through_id.max(1) as f64).min(99.);
         if lang.is_en() {
             format!("Scanning {pct:.0}% · ")
         } else {
@@ -188,6 +103,26 @@ pub(super) fn draw(
         }
     } else if state.show_updating(ui.ctx()) {
         crate::i18n::t(lang, "Updating · ", "更新中 · ").into()
+    } else if state.hover_frozen {
+        if pending_frames > 0 {
+            if lang.is_en() {
+                format!("Hover Paused (+{}) · ", theme::grouped_u64(pending_frames))
+            } else {
+                format!("悬停定格 (+{} 帧) · ", theme::grouped_u64(pending_frames))
+            }
+        } else {
+            crate::i18n::t(lang, "Hover Paused · ", "悬停定格 · ").into()
+        }
+    } else if state.frozen {
+        if pending_frames > 0 {
+            if lang.is_en() {
+                format!("Frozen (+{}) · ", theme::grouped_u64(pending_frames))
+            } else {
+                format!("已固定 (+{} 帧) · ", theme::grouped_u64(pending_frames))
+            }
+        } else {
+            crate::i18n::t(lang, "Frozen · ", "已固定 · ").into()
+        }
     } else {
         String::new()
     };
@@ -198,13 +133,13 @@ pub(super) fn draw(
     };
     let primary = if lang.is_en() {
         format!(
-            "{status}{} frames  ·  {}{unit}",
+            "{status}{} frames · {}{unit}",
             theme::grouped_u64(c.matched),
             theme::grouped_u64(page.total())
         )
     } else {
         format!(
-            "{status}{} 帧  ·  {}{unit}",
+            "{status}{} 帧 · {}{unit}",
             theme::grouped_u64(c.matched),
             theme::grouped_u64(page.total())
         )
@@ -212,20 +147,20 @@ pub(super) fn draw(
     let more = if lang.is_en() {
         match view.tab {
             Tab::Flows => format!(
-                "{} transport frames  ·  {} handshakes  ·  {} resets",
+                "{} transport frames · {} handshakes · {} resets",
                 theme::grouped_u64(c.transport),
                 c.tcp_handshakes,
                 c.resets
             ),
             Tab::Exchanges if c.dns_pairs > 0 => format!(
-                "{} DNS pairs  ·  avg {}  ·  {} TCP handshakes",
+                "{} DNS pairs · avg {} · {} TCP handshakes",
                 c.dns_pairs,
                 elapsed_localized(lang, c.dns_total_ns / c.dns_pairs),
                 c.tcp_handshakes
             ),
             Tab::Exchanges => format!("{} TCP handshakes", c.tcp_handshakes),
             Tab::Notices => format!(
-                "{} truncated  ·  {} retransmissions  ·  {} / {} checksum mismatches{}",
+                "{} truncated · {} retransmissions · {} / {} checksum mismatches{}",
                 c.truncated,
                 c.possible_repeats,
                 c.checksum_mismatch,
@@ -240,20 +175,20 @@ pub(super) fn draw(
     } else {
         match view.tab {
             Tab::Flows => format!(
-                "{} 帧有完整传输层  ·  {} 次握手  ·  {} 次重置",
+                "{} 帧有完整传输层 · {} 次握手 · {} 次重置",
                 theme::grouped_u64(c.transport),
                 c.tcp_handshakes,
                 c.resets
             ),
             Tab::Exchanges if c.dns_pairs > 0 => format!(
-                "{} 次 DNS 配对  ·  平均 {}  ·  {} 次 TCP 握手",
+                "{} 次 DNS 配对 · 平均 {} · {} 次 TCP 握手",
                 c.dns_pairs,
                 elapsed_localized(lang, c.dns_total_ns / c.dns_pairs),
                 c.tcp_handshakes
             ),
             Tab::Exchanges => format!("{} 次 TCP 握手", c.tcp_handshakes),
             Tab::Notices => format!(
-                "{} 帧截断  ·  {} 次疑似重传  ·  {} / {} 帧校验不符{}",
+                "{} 帧截断 · {} 次疑似重传 · {} / {} 帧校验不符{}",
                 c.truncated,
                 c.possible_repeats,
                 c.checksum_mismatch,
@@ -291,89 +226,14 @@ pub(super) fn draw(
     let note = if limits.is_empty() {
         more
     } else {
-        format!("{}  ·  {}", limits.join(" · "), more)
+        format!("{} · {more}", limits.join(" · "))
     };
     let color = if limits.is_empty() {
         theme::MUTED
     } else {
         theme::ALERT
     };
-    let (head, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.), Sense::hover());
-    let caption = format!("{primary}     {note}");
-    let mut caption_rect = head;
-    if (state.hover_frozen || state.frozen) && head.width() > 360.0 {
-        let pending_frames = latest_through.saturating_sub(scope.through_id);
-        let pill_text = if state.hover_frozen {
-            if pending_frames > 0 {
-                if lang.is_en() {
-                    format!("Hover Paused · +{}", theme::grouped_u64(pending_frames))
-                } else {
-                    format!("悬停定格 · +{} 帧", theme::grouped_u64(pending_frames))
-                }
-            } else {
-                crate::i18n::t(lang, "Hover Paused", "悬停定格").to_owned()
-            }
-        } else if pending_frames > 0 {
-            if lang.is_en() {
-                format!("Frozen · +{}", theme::grouped_u64(pending_frames))
-            } else {
-                format!("已固定 · +{} 帧", theme::grouped_u64(pending_frames))
-            }
-        } else {
-            crate::i18n::t(lang, "Frozen", "已固定").to_owned()
-        };
-        let (fill, stroke_color, text_color) = if state.hover_frozen {
-            (theme::BANNER_BG, theme::BANNER_BORDER, theme::ACCENT_STRONG)
-        } else {
-            (theme::PAPER, theme::HAIRLINE, theme::MUTED)
-        };
-        let galley = ui
-            .painter()
-            .layout_job(inspector_ui::tabular_text_job(&pill_text, 11.0, text_color));
-        let pill_w = (galley.size().x + 16.0).min(head.width() * 0.42);
-        let pill_h = 20.0_f32;
-        let pill_rect = Rect::from_min_max(
-            egui::pos2(head.right() - pill_w, head.center().y - pill_h * 0.5),
-            egui::pos2(head.right(), head.center().y + pill_h * 0.5),
-        );
-        ui.painter().rect_filled(pill_rect, 10.0, fill);
-        ui.painter().rect_stroke(
-            pill_rect,
-            10.0,
-            egui::Stroke::new(1.0_f32, stroke_color),
-            egui::StrokeKind::Inside,
-        );
-        let text_pos = egui::pos2(
-            (pill_rect.center().x - galley.size().x * 0.5).max(pill_rect.left() + 6.0),
-            pill_rect.center().y - galley.size().y * 0.5,
-        );
-        ui.painter()
-            .with_clip_rect(
-                pill_rect
-                    .shrink2(egui::vec2(4.0, 0.0))
-                    .intersect(ui.clip_rect()),
-            )
-            .galley(text_pos, galley, text_color);
-        caption_rect.max.x = (pill_rect.left() - 10.0).max(caption_rect.left());
-    }
-    if caption_rect.width() > 0.0 {
-        let mut job = inspector_ui::tabular_text_job(&caption, 12.0, color);
-        job.wrap.max_width = caption_rect.width();
-        job.wrap.max_rows = 1;
-        let galley = ui.painter().layout_job(job);
-        let pos = egui::pos2(
-            caption_rect.left(),
-            caption_rect.center().y - galley.size().y * 0.5,
-        );
-        ui.painter()
-            .with_clip_rect(caption_rect.intersect(ui.clip_rect()))
-            .galley(pos, galley, color);
-    }
-    ui.painter().hline(
-        head.x_range(),
-        head.bottom() - 0.5,
-        egui::Stroke::new(1.0_f32, theme::SUBTLE_BORDER),
-    );
+    let caption = format!("{primary} · {note}");
     let help = match view.tab {
         Tab::Flows => crate::i18n::t(
             lang,
@@ -391,11 +251,170 @@ pub(super) fn draw(
             "校验和卸载、重复采集或截断都可能影响判断。",
         ),
     };
-    r.on_hover_text(if lang.is_en() {
-        format!("{range} · Captured through #{}\n{caption}\n{help}", scope.through_id)
+    let hover_details = if lang.is_en() {
+        format!(
+            "{range} · Captured through #{}\n{caption}\n{help}",
+            scope.through_id
+        )
     } else {
-        format!("{range} · 录制至 #{}\n{caption}\n{help}", scope.through_id)
-    });
+        format!(
+            "{range} · 录制至 #{}\n{caption}\n{help}",
+            scope.through_id
+        )
+    };
+
+    let row_width = ui.available_width();
+    let prev_text = crate::i18n::t(lang, "Prev", "上一页");
+    let next_text = crate::i18n::t(lang, "Next", "下一页");
+    let refresh_text = crate::i18n::t(lang, "Refresh", "刷新");
+    let freeze_text = if state.frozen {
+        crate::i18n::t(lang, "Resume", "继续更新")
+    } else {
+        crate::i18n::t(lang, "Freeze", "固定结果")
+    };
+    let page_text = format!("{} / {pages}", view.page + 1);
+    let compact_btn_w =
+        |text: &str| theme::metrics::Size::Compact.button_width(ui, text) + 2.0;
+    let page_slot_w =
+        (theme::metrics::Size::Compact.text_width(ui, &page_text) + 12.0).max(48.0);
+    let show_freeze = live && row_width >= 440.0;
+    let show_refresh = (live || state.frozen) && row_width >= 360.0;
+    let mut trailing_w = compact_btn_w(prev_text)
+        + theme::DENSE_GAP
+        + page_slot_w
+        + theme::DENSE_GAP
+        + compact_btn_w(next_text)
+        + 4.0;
+    if show_freeze {
+        trailing_w += theme::DENSE_GAP + compact_btn_w(freeze_text);
+    }
+    if show_refresh {
+        trailing_w += theme::DENSE_GAP + compact_btn_w(refresh_text);
+    }
+
+    let mut subbar = workbench_bar::CompactBar::sized(
+        ui,
+        "review-subbar-row",
+        trailing_w,
+        theme::metrics::Size::Compact,
+    );
+    {
+        let ui = &mut subbar.leading;
+        theme::controls::compact_row(ui);
+        ui.spacing_mut().item_spacing.x = theme::CONTROL_GAP;
+        let combo_w: f32 = if lang.is_en() { 132.0 } else { 104.0 };
+        crate::theme::controls::combo("diagnostic-range")
+            .width(combo_w.min(ui.available_width().max(theme::COMPACT_HEIGHT)))
+            .truncate()
+            .selected_text(RichText::new(label).size(theme::CAPTION_TEXT_SIZE))
+            .show_ui(ui, |ui| {
+                theme::controls::compact_row(ui);
+                for (wide, name) in [
+                    (
+                        false,
+                        if has_selection {
+                            crate::i18n::t(lang, "Selection", "当前选区")
+                        } else {
+                            crate::i18n::t(lang, "Current Window", "当前视窗")
+                        },
+                    ),
+                    (true, crate::i18n::t(lang, "Full Capture", "整段录制")),
+                ] {
+                    if ui
+                        .selectable_label(
+                            wide == state.whole,
+                            RichText::new(name).size(theme::CAPTION_TEXT_SIZE),
+                        )
+                        .clicked()
+                        && wide != state.whole
+                    {
+                        action = Some(Action::All);
+                    }
+                }
+            });
+        if ui.available_width() > 220.0 {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&range)
+                        .font(theme::numeric(theme::CAPTION_TEXT_SIZE))
+                        .color(theme::MUTED),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&hover_details);
+        }
+        if ui.available_width() > 32.0 {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&caption)
+                        .size(theme::CAPTION_TEXT_SIZE)
+                        .color(color),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&hover_details);
+        }
+    }
+    {
+        let ui = &mut subbar.trailing;
+        theme::controls::compact_row(ui);
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = theme::DENSE_GAP;
+            if ui
+                .add_enabled(
+                    complete && u64::from(view.page) + 1 < pages,
+                    theme::compact_button(RichText::new(next_text).size(theme::CAPTION_TEXT_SIZE)),
+                )
+                .clicked()
+            {
+                action = Some(Action::Page(view.page + 1));
+            }
+            ui.add_sized(
+                [page_slot_w, theme::COMPACT_HEIGHT],
+                egui::Label::new(
+                    RichText::new(&page_text)
+                        .font(theme::numeric(theme::CAPTION_TEXT_SIZE))
+                        .color(theme::MUTED),
+                )
+                .halign(Align::Center)
+                .truncate(),
+            );
+            if ui
+                .add_enabled(
+                    view.page > 0,
+                    theme::compact_button(RichText::new(prev_text).size(theme::CAPTION_TEXT_SIZE)),
+                )
+                .clicked()
+            {
+                action = Some(Action::Page(view.page - 1));
+            }
+            if show_freeze
+                && ui
+                    .add(theme::compact_button(
+                        RichText::new(freeze_text).size(theme::CAPTION_TEXT_SIZE),
+                    ))
+                    .clicked()
+            {
+                action = Some(Action::Freeze);
+            }
+            if show_refresh
+                && ui
+                    .add(theme::compact_button(
+                        RichText::new(refresh_text).size(theme::CAPTION_TEXT_SIZE),
+                    ))
+                    .clicked()
+            {
+                action = Some(Action::Refresh);
+            }
+        });
+    }
+    let (sep, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width().max(0.0), 1.0), Sense::hover());
+    ui.painter().hline(
+        sep.x_range(),
+        sep.center().y,
+        egui::Stroke::new(1.0_f32, theme::SUBTLE_BORDER),
+    );
     let count = page.flows.len() + page.events.len();
     if count == 0 {
         let message = if !complete {
@@ -875,6 +894,157 @@ fn flow_row(ui: &mut Ui, f: &Flow, selected: Option<u64>, h: f32, compact: bool)
     };
     evidence(ui, right, &frames, selected, frame_labels).or(action)
 }
+fn localize_event_summary<'a>(lang: crate::i18n::Language, summary: &'a str) -> Cow<'a, str> {
+    if !lang.is_en() {
+        return Cow::Borrowed(summary);
+    }
+    match summary {
+        "报文截断" => return Cow::Borrowed("Frame Truncated"),
+        "部分字段无法解析" => return Cow::Borrowed("Malformed or Partial Fields"),
+        "校验和值不符" | "校验和不符" | "校验和错误" | "校验和" => {
+            return Cow::Borrowed("Checksum Mismatch");
+        }
+        "TCP 重置" | "连接重置" => return Cow::Borrowed("TCP Reset"),
+        "TCP 接收窗口为零" | "接收窗口为零" | "零窗口" => {
+            return Cow::Borrowed("TCP Zero Window");
+        }
+        "疑似 TCP 重传" | "TCP 重传" | "疑似重传" | "重传" => {
+            return Cow::Borrowed("Possible TCP Retransmission");
+        }
+        _ => {}
+    }
+    if let Some(rest) = summary.strip_prefix("ICMP Echo 请求 · ") {
+        return Cow::Owned(format!("ICMP Echo Request · {rest}"));
+    }
+    if let Some(rest) = summary.strip_prefix("ICMP Echo 往返 · ") {
+        return Cow::Owned(format!("ICMP Echo Round-Trip · {rest}"));
+    }
+    if let Some(rest) = summary.strip_prefix("ICMP Echo 应答 · ") {
+        return Cow::Owned(format!("ICMP Echo Reply · {rest}"));
+    }
+    if let Some(rest) = summary.strip_prefix("ARP · ") {
+        if let Some(ip) = rest.strip_suffix(" 对应的地址变化") {
+            return Cow::Owned(format!("ARP · {ip} MAC address changed"));
+        }
+        if let Some((ip, peer)) = rest.split_once(" 查询 ") {
+            return Cow::Owned(format!("ARP · {ip} who-has {peer}"));
+        }
+        if let Some((ip, peer)) = rest.split_once(" 应答 ") {
+            return Cow::Owned(format!("ARP · {ip} is-at {peer}"));
+        }
+    }
+    const REPLACEMENTS: &[(&str, &str)] = &[
+        ("报文截断", "Frame Truncated"),
+        ("部分字段无法解析", "Malformed or Partial Fields"),
+        ("校验和值不符", "Checksum Mismatch"),
+        ("校验和不符", "Checksum Mismatch"),
+        ("校验和", "Checksum"),
+        ("疑似 TCP 重传", "Possible TCP Retransmission"),
+        ("疑似重传", "Possible Retransmission"),
+        ("重传", "Retransmission"),
+        ("连接重置", "Connection Reset"),
+        ("TCP 重置", "TCP Reset"),
+        ("TCP 接收窗口为零", "TCP Zero Window"),
+        ("零窗口", "Zero Window"),
+    ];
+    if REPLACEMENTS.iter().any(|(zh, _)| summary.contains(zh)) {
+        let mut out = summary.to_owned();
+        for (zh, en) in REPLACEMENTS {
+            if out.contains(zh) {
+                out = out.replace(zh, en);
+            }
+        }
+        return Cow::Owned(out);
+    }
+    Cow::Borrowed(summary)
+}
+
+fn localize_event_note<'a>(lang: crate::i18n::Language, note: &'a str) -> Cow<'a, str> {
+    if !lang.is_en() {
+        return Cow::Borrowed(note);
+    }
+    match note {
+        "查看协议字段与原始字节" => {
+            return Cow::Borrowed("Inspect protocol fields and raw bytes");
+        }
+        "网卡卸载也会产生这种记录，不能凭此认定传输错误" => {
+            return Cow::Borrowed(
+                "NIC checksum offloading can also cause this; not definitive proof of wire corruption",
+            );
+        }
+        "握手重复或时间顺序不明，未计算耗时" => {
+            return Cow::Borrowed(
+                "Duplicate handshake or ambiguous timestamp order; latency omitted",
+            );
+        }
+        "SYN · SYN-ACK · ACK，序号与确认号对应" => {
+            return Cow::Borrowed(
+                "SYN · SYN-ACK · ACK with matching sequence and ack numbers",
+            );
+        }
+        "请求不在当前范围" => return Cow::Borrowed("Request outside current range"),
+        "未配对请求" => return Cow::Borrowed("Unpaired request"),
+        "信息响应" => return Cow::Borrowed("Informational response"),
+        "未配对响应" => return Cow::Borrowed("Unpaired response"),
+        _ => {}
+    }
+    if let Some(inner) = note
+        .strip_prefix("记录了 ")
+        .and_then(|s| s.strip_suffix(" 字节"))
+    {
+        return Cow::Owned(format!("Captured {inner} bytes"));
+    }
+    if let Some((seq, len)) = note
+        .strip_prefix("同向序号 ")
+        .and_then(|s| s.strip_suffix(" 字节，也可能是重复观测"))
+        .and_then(|s| s.split_once(" · 负载 "))
+    {
+        return Cow::Owned(format!(
+            "Same-direction seq {seq} · {len}-byte payload (may also be duplicate capture)"
+        ));
+    }
+    for (zh, en) in [
+        ("请求与应答 · ", "Request & reply · "),
+        ("仅本条应答在范围内 · ", "Only reply in range · "),
+        (
+            "请求重复或应答可能重发 · ",
+            "Duplicate query or possible reply retransmit · ",
+        ),
+        (
+            "请求过多，无法确认配对 · ",
+            "Too many pending queries to pair · ",
+        ),
+        ("仅见应答 · ", "Reply only · "),
+        ("时间不明确 · ", "Ambiguous timing · "),
+    ] {
+        if let Some(rest) = note.strip_prefix(zh) {
+            return Cow::Owned(format!("{en}{rest}"));
+        }
+    }
+    if let Some((id, seq)) = note
+        .strip_prefix("标识符 ")
+        .and_then(|s| s.split_once(" · 序号 "))
+    {
+        return Cow::Owned(format!("ID {id} · Seq {seq}"));
+    }
+    if let Some((flow, rest)) = note
+        .strip_prefix("引用 ")
+        .and_then(|s| s.split_once(" · 协议号 "))
+    {
+        if let Some((proto, ports)) = rest.split_once(" · 端口 ") {
+            return Cow::Owned(format!("Quoted {flow} · Protocol {proto} · Port {ports}"));
+        }
+        return Cow::Owned(format!("Quoted {flow} · Protocol {rest}"));
+    }
+    if let Some((kind, code)) = note
+        .strip_prefix("类型 ")
+        .and_then(|s| s.split_once(" · 代码 "))
+    {
+        return Cow::Owned(format!("Type {kind} · Code {code}"));
+    }
+    Cow::Borrowed(note)
+}
+
 fn event_row(
     ui: &mut Ui,
     e: &Event,
@@ -895,27 +1065,28 @@ fn event_row(
     let body = slice(rect, area.right(), right.left() - 8.);
     let duration = e.elapsed_ns.map(|ns| elapsed_localized(lang, ns));
     let time = if body.width() > 250. { 102. } else { 0. };
-    let headline = e
-        .summary
+    let localized_summary = localize_event_summary(lang, &e.summary);
+    let localized_note = localize_event_note(lang, &e.note);
+    let headline = localized_summary
         .strip_prefix(tag(e.kind))
-        .or_else(|| e.summary.strip_prefix(tag_localized(lang, e.kind)))
+        .or_else(|| localized_summary.strip_prefix(tag_localized(lang, e.kind)))
         .and_then(|s| s.strip_prefix(" · "))
-        .unwrap_or(&e.summary);
+        .unwrap_or(localized_summary.as_ref());
     let timing = match e.kind {
         Kind::Handshake => crate::i18n::t(lang, "Handshake", "握手耗时"),
         Kind::Http => crate::i18n::t(lang, "Req → Resp", "请求至响应"),
         Kind::Dns | Kind::Icmp | Kind::Arp => crate::i18n::t(lang, "Req → Reply", "请求至应答"),
         _ => crate::i18n::t(lang, "Interval", "相隔"),
     };
-    let note = if time == 0. && duration.is_some() {
-        format!(
+    let note: Cow<'_, str> = if time == 0. && duration.is_some() {
+        Cow::Owned(format!(
             "{} {}  ·  {}",
             timing,
             duration.as_deref().unwrap_or_default(),
-            e.note
-        )
+            localized_note
+        ))
     } else {
-        e.note.clone()
+        localized_note.clone()
     };
     pair(
         ui,
@@ -948,9 +1119,9 @@ fn event_row(
     ui.skip_ahead_auto_ids(1);
     if let Some(frame) = first_frame {
         let access_name = if lang.is_en() {
-            format!("Open {}, frame #{frame}", e.summary)
+            format!("Open {localized_summary}, frame #{frame}")
         } else {
-            format!("打开{}，第 {frame} 帧", e.summary)
+            format!("打开{localized_summary}，第 {frame} 帧")
         };
         describe(ui, &hover, &access_name);
     }
@@ -961,9 +1132,7 @@ fn event_row(
     };
     let first = hover
         .on_hover_text(format!(
-            "{}\n{}  {}",
-            e.summary,
-            e.note,
+            "{localized_summary}\n{localized_note}  {}",
             duration.unwrap_or_default()
         ))
         .clicked()
@@ -995,4 +1164,157 @@ fn event_row(
         }
     };
     evidence(ui, right, &e.frames, selected, labels).or(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol_analyzer_paged_history::review::Coverage;
+
+    #[test]
+    fn localize_event_strings_translates_chinese_diagnostics_in_en_and_keeps_zh_verbatim() {
+        use crate::i18n::Language::{En, ZhCn};
+
+        let cases = [
+            (
+                "报文截断",
+                "记录了 64 / 1500 字节",
+                "Frame Truncated",
+                "Captured 64 / 1500 bytes",
+            ),
+            (
+                "校验和值不符",
+                "网卡卸载也会产生这种记录，不能凭此认定传输错误",
+                "Checksum Mismatch",
+                "NIC checksum offloading can also cause this; not definitive proof of wire corruption",
+            ),
+            (
+                "疑似 TCP 重传",
+                "同向序号 1024 · 负载 512 字节，也可能是重复观测",
+                "Possible TCP Retransmission",
+                "Same-direction seq 1024 · 512-byte payload (may also be duplicate capture)",
+            ),
+            ("TCP 重置", "10.0.0.1:443 → 10.0.0.2:55000 · RST", "TCP Reset", "10.0.0.1:443 → 10.0.0.2:55000 · RST"),
+            ("TCP 接收窗口为零", "10.0.0.1:80 → 10.0.0.2:55000", "TCP Zero Window", "10.0.0.1:80 → 10.0.0.2:55000"),
+            (
+                "ARP · 192.168.1.1 对应的地址变化",
+                "请求不在当前范围",
+                "ARP · 192.168.1.1 MAC address changed",
+                "Request outside current range",
+            ),
+            (
+                "ICMP Echo 请求 · 10.0.0.1 ↔ 10.0.0.2",
+                "标识符 7 · 序号 3",
+                "ICMP Echo Request · 10.0.0.1 ↔ 10.0.0.2",
+                "ID 7 · Seq 3",
+            ),
+        ];
+
+        for (zh_sum, zh_note, en_sum, en_note) in cases {
+            assert_eq!(localize_event_summary(ZhCn, zh_sum).as_ref(), zh_sum);
+            assert_eq!(localize_event_note(ZhCn, zh_note).as_ref(), zh_note);
+            assert_eq!(localize_event_summary(En, zh_sum).as_ref(), en_sum);
+            assert_eq!(localize_event_note(En, zh_note).as_ref(), en_note);
+        }
+    }
+
+    #[test]
+    fn review_subbar_collapses_combo_summary_and_pagination_onto_single_24pt_row() {
+        let ctx = egui::Context::default();
+        let mut style = (*ctx.style()).clone();
+        theme::configure(&mut style);
+        theme::install_numeric_font(&ctx);
+        ctx.set_style(style);
+        presentation::change(&ctx, |s| s.language = crate::i18n::Language::ZhCn);
+
+        let view = View {
+            tab: Tab::Flows,
+            page: 0,
+        };
+        let key = Key {
+            source: SourceId {
+                host: String::new(),
+                profile: crate::local_viewport::PROFILE,
+                profile_id: String::new(),
+                generation: None,
+                started_ns: None,
+                session: "rec".into(),
+                interface: "en0".into(),
+            },
+            generation: 1,
+            scope: Scope {
+                local_section: Some(0),
+                through_id: 200,
+                start_ns: 1_700_000_000_000_000_000,
+                end_ns: 1_700_000_010_000_000_000,
+                filter: Default::default(),
+            },
+            live: true,
+            replay: false,
+            selection: false,
+            window_ns: 10_000_000_000,
+        };
+        let page = Page {
+            view,
+            coverage: Coverage {
+                checked: 200,
+                matched: 1_411,
+                transport: 1_200,
+                tcp_handshakes: 3,
+                resets: 2,
+                ..Default::default()
+            },
+            totals: [213, 0, 0],
+            flows: Vec::new(),
+            events: Vec::new(),
+        };
+        let state = State {
+            key: Some(key),
+            page: Some(page),
+            ..State::default()
+        };
+
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1080.0, 320.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let _ = draw(ui, &state, view, 1, false, None, 200);
+                });
+            },
+        );
+
+        let find_y = |needle: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                        Some(t.visual_bounding_rect().center().y)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing label containing {needle:?}"))
+        };
+        let combo_y = find_y("当前视窗");
+        let summary_y = find_y("1,411 帧");
+        let refresh_y = find_y("刷新");
+        let freeze_y = find_y("固定结果");
+        let page_y = find_y("1 / 5");
+        let next_y = find_y("下一页");
+        for (name, y) in [
+            ("summary", summary_y),
+            ("refresh", refresh_y),
+            ("freeze", freeze_y),
+            ("page", page_y),
+            ("next", next_y),
+        ] {
+            assert!(
+                (y - combo_y).abs() <= 2.0,
+                "{name} y={y} must share single 24pt row with combo y={combo_y}"
+            );
+        }
+    }
 }

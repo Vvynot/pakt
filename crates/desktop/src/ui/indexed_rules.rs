@@ -290,7 +290,12 @@ pub(super) fn contents(ui: &mut Ui, state: &mut State, model: &Model, actions: &
         submit |= add_clicked;
     });
     if submit && !draft.input.trim().is_empty() {
-        match packet_filter_ui::quick_condition(keys[draft.field], &draft.input, draft.exclude) {
+        match packet_filter_ui::quick_condition_localized(
+            lang,
+            keys[draft.field],
+            &draft.input,
+            draft.exclude,
+        ) {
             Ok(condition) => {
                 actions.push(Action::AddCondition(condition));
                 draft.input.clear();
@@ -479,7 +484,7 @@ fn format_mac(mac: &[u8; 6]) -> String {
         .join(":")
 }
 
-fn facet_match(condition: &FilterCondition) -> Option<(Field, String)> {
+fn facet_match(condition: &FilterCondition) -> Option<(Field, String, Option<String>)> {
     if condition.relation != FilterRelation::Is {
         return None;
     }
@@ -489,53 +494,69 @@ fn facet_match(condition: &FilterCondition) -> Option<(Field, String)> {
         P::Address {
             direction: D::Source,
             matcher: AddressMatcher::Exact(Address::Ip(ip)),
-        } => Some((Field::SourceAddress, ip.to_string())),
+        } => Some((Field::SourceAddress, ip.to_string(), None)),
         P::Address {
             direction: D::Destination,
             matcher: AddressMatcher::Exact(Address::Ip(ip)),
-        } => Some((Field::DestinationAddress, ip.to_string())),
+        } => Some((Field::DestinationAddress, ip.to_string(), None)),
         P::Address {
             direction: D::Source,
             matcher: AddressMatcher::Exact(Address::Mac(mac)),
-        } => Some((Field::SourceMac, format_mac(mac))),
+        } => Some((Field::SourceMac, format_mac(mac), None)),
         P::Address {
             direction: D::Destination,
             matcher: AddressMatcher::Exact(Address::Mac(mac)),
-        } => Some((Field::DestinationMac, format_mac(mac))),
+        } => Some((Field::DestinationMac, format_mac(mac), None)),
         P::Port {
             direction: D::Source,
             range,
-        } if range.start() == range.end() => Some((Field::SourcePort, range.start().to_string())),
+        } if range.start() == range.end() => {
+            Some((Field::SourcePort, range.start().to_string(), None))
+        }
         P::Port {
             direction: D::Destination,
             range,
         } if range.start() == range.end() => {
-            Some((Field::DestinationPort, range.start().to_string()))
+            Some((Field::DestinationPort, range.start().to_string(), None))
         }
-        P::ProcessName(name) => Some((Field::ProcessName, name.clone())),
-        P::ProcessId(pid) => Some((Field::ProcessId, format!("PID {pid}"))),
-        P::Direction(PacketDirection::Inbound) => Some((Field::Direction, "入站".to_owned())),
-        P::Direction(PacketDirection::Outbound) => Some((Field::Direction, "出站".to_owned())),
+        P::ProcessName(name) => Some((Field::ProcessName, name.clone(), None)),
+        P::ProcessId(pid) => Some((Field::ProcessId, format!("PID {pid}"), None)),
+        P::Direction(PacketDirection::Inbound) => {
+            Some((Field::Direction, "Inbound".to_owned(), Some("入站".to_owned())))
+        }
+        P::Direction(PacketDirection::Outbound) => Some((
+            Field::Direction,
+            "Outbound".to_owned(),
+            Some("出站".to_owned()),
+        )),
         P::CapturedLength(range) => {
-            let label = if *range.end() == u32::MAX {
-                format!("{} 字节及以上", range.start())
+            let (en, zh) = if *range.end() == u32::MAX {
+                (
+                    format!("{} bytes or more", range.start()),
+                    format!("{} 字节及以上", range.start()),
+                )
             } else {
-                format!("{}–{} 字节", range.start(), range.end())
+                (
+                    format!("{}–{} bytes", range.start(), range.end()),
+                    format!("{}–{} 字节", range.start(), range.end()),
+                )
             };
-            Some((Field::Length, label))
+            Some((Field::Length, en, Some(zh)))
         }
         _ => None,
     }
 }
 
 fn active_remove_action(model: &Model, condition: &FilterCondition) -> Option<Action> {
-    if let Some((field, label)) = facet_match(condition) {
+    if let Some((field, primary, alt)) = facet_match(condition) {
         if let Some(row) = model
             .fields
             .get(&field)
             .into_iter()
             .flatten()
-            .find(|row| row.selected && row.label == label)
+            .find(|row| {
+                row.selected && (row.label == primary || alt.as_deref() == Some(row.label.as_str()))
+            })
         {
             return Some(Action::Toggle(field, row.value.clone()));
         }
@@ -739,7 +760,7 @@ fn address_candidates(
                 .take(MAX_CANDIDATES)
                 .filter_map(|row| {
                     let condition =
-                        packet_filter_ui::quick_condition(field, &row.address, exclude).ok()?;
+                        packet_filter_ui::quick_condition_localized(lang, field, &row.address, exclude).ok()?;
                     Some(CandidateItem::new(
                         lang,
                         format!("addr:{field_index}:{}", row.address),

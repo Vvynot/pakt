@@ -1341,6 +1341,7 @@ impl Recorder {
                     self.discarded_autosave = false;
                     self.target = None;
                     let open_page_seq = self.state.open_page_seq;
+                    let open_file_seq = self.state.open_file_seq;
                     let focus_watch_seq = self.state.focus_watch_seq;
                     let unpin_watch_seq = self.state.unpin_watch_seq;
                     let unpinned_watch_ids = self.state.unpinned_watch_ids.clone();
@@ -1362,6 +1363,7 @@ impl Recorder {
                         minute,
                         quit,
                         open_page_seq,
+                        open_file_seq,
                         focus_watch_seq,
                         unpinned_watch_ids,
                         unpin_watch_seq,

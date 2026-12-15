@@ -9,15 +9,16 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSBezierPath, NSBitmapImageRep, NSCalibratedRGBColorSpace,
-    NSCellImagePosition, NSColor, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSFont,
-    NSFontAttributeName, NSFontWeightMedium, NSForegroundColorAttributeName, NSGraphicsContext,
-    NSImage, NSImageInterpolation, NSImageRep, NSImageSymbolConfiguration, NSImageSymbolScale,
-    NSMenu, NSMenuDelegate, NSMenuItem, NSPopoverDelegate, NSRunningApplication, NSStatusBar,
-    NSStatusItem, NSStatusItemBehavior, NSStringDrawing, NSView,
+    NSApplicationDelegateReply, NSApplicationTerminateReply, NSBezierPath, NSBitmapImageRep,
+    NSCalibratedRGBColorSpace, NSCellImagePosition, NSColor, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSFont, NSFontAttributeName, NSFontWeightMedium,
+    NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSImageInterpolation, NSImageRep,
+    NSImageSymbolConfiguration, NSImageSymbolScale, NSMenu, NSMenuDelegate, NSMenuItem,
+    NSPopoverDelegate, NSRunningApplication, NSStatusBar, NSStatusItem, NSStatusItemBehavior,
+    NSStringDrawing, NSView,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSAttributedStringKey, NSDictionary, NSNotification, NSObject,
+    MainThreadMarker, NSArray, NSAttributedStringKey, NSDictionary, NSNotification, NSObject,
     NSObjectProtocol, NSPoint, NSProcessInfo, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize,
     NSString, NSTimer,
 };
@@ -288,6 +289,7 @@ struct Shell {
     front_pending: Option<bool>,
     pending_page: Option<String>,
     pending_watch_rule: Option<serde_json::Value>,
+    pending_open_file: Option<String>,
 }
 impl Window {
     fn launch(args: &[OsString]) -> io::Result<Self> {
@@ -469,16 +471,37 @@ fn status_tooltip(lang: crate::i18n::Language, phase: Phase, interface: &str) ->
         match phase {
             Phase::Live => {
                 if interface.is_empty() {
-                    "协议分析器 · 正在监控".to_owned()
+                    "Pakt · 正在监控".to_owned()
                 } else {
-                    format!("协议分析器 · 正在监控 {interface}")
+                    format!("Pakt · 正在监控 {interface}")
                 }
             }
-            Phase::Request => "协议分析器 · 等待系统授权".to_owned(),
-            Phase::Stopping | Phase::Saving => "协议分析器 · 正在停止监控".to_owned(),
-            Phase::Idle => "协议分析器 · 监控待机".to_owned(),
+            Phase::Request => "Pakt · 等待系统授权".to_owned(),
+            Phase::Stopping | Phase::Saving => "Pakt · 正在停止监控".to_owned(),
+            Phase::Idle => "Pakt · 监控待机".to_owned(),
         }
     }
+}
+
+fn pick_open_file(paths: impl IntoIterator<Item = String>) -> Option<String> {
+    let mut first_non_empty: Option<String> = None;
+    for path in paths {
+        if path.trim().is_empty() {
+            continue;
+        }
+        let candidate = Path::new(&path);
+        if candidate.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("pcap")
+                || ext.eq_ignore_ascii_case("pcapng")
+                || ext.eq_ignore_ascii_case("cap")
+        }) {
+            return Some(path);
+        }
+        if first_non_empty.is_none() {
+            first_non_empty = Some(path);
+        }
+    }
+    first_non_empty
 }
 
 fn phase_symbol_name(phase: Phase) -> &'static str {
@@ -861,6 +884,7 @@ impl Shell {
         self.service.state.front = 0;
         self.service.state.minute = 0;
         self.service.state.open_page = None;
+        self.service.state.open_file = None;
         self.service.state.focus_watch_rule = None;
         self.service.state.suspended = 0;
         self.service.state.quit = 0;
@@ -872,6 +896,7 @@ impl Shell {
             self.front_pending = None;
             self.pending_page = None;
             self.pending_watch_rule = None;
+            self.pending_open_file = None;
         }
         if self.service.quit_when_closed {
             return;
@@ -882,6 +907,7 @@ impl Shell {
             self.front_pending = Some(minute);
             self.pending_page = None;
             self.pending_watch_rule = None;
+            self.pending_open_file = None;
             return;
         }
         if self.window.is_none() {
@@ -909,6 +935,7 @@ impl Shell {
             self.front_pending = None;
             self.pending_page = None;
             self.pending_watch_rule = None;
+            self.pending_open_file = None;
         }
         if self.service.quit_when_closed {
             return;
@@ -917,6 +944,7 @@ impl Shell {
             self.front_pending = Some(minute);
             self.pending_page = page.map(str::to_owned);
             self.pending_watch_rule = None;
+            self.pending_open_file = None;
             return;
         }
         self.show(minute);
@@ -933,6 +961,7 @@ impl Shell {
             self.front_pending = None;
             self.pending_page = None;
             self.pending_watch_rule = None;
+            self.pending_open_file = None;
         }
         if self.service.quit_when_closed {
             return;
@@ -941,12 +970,37 @@ impl Shell {
             self.front_pending = Some(false);
             self.pending_page = None;
             self.pending_watch_rule = Some(rule_json);
+            self.pending_open_file = None;
             return;
         }
         self.show(false);
         if self.window.is_some() {
             self.service.state.focus_watch_rule = Some(rule_json);
             self.service.state.focus_watch_seq += 1;
+        }
+    }
+
+    fn open_file(&mut self, path: String) {
+        if self.reap_exited_window() {
+            self.front_pending = None;
+            self.pending_page = None;
+            self.pending_watch_rule = None;
+            self.pending_open_file = None;
+        }
+        if self.service.quit_when_closed {
+            return;
+        }
+        if self.window.is_some() && self.service.state.suspended != 0 {
+            self.front_pending = Some(false);
+            self.pending_page = None;
+            self.pending_watch_rule = None;
+            self.pending_open_file = Some(path);
+            return;
+        }
+        self.show(false);
+        if self.window.is_some() {
+            self.service.state.open_file = Some(path);
+            self.service.state.open_file_seq += 1;
         }
     }
 
@@ -1103,9 +1157,13 @@ impl Shell {
             }
         }
         if self.reap_exited_window() && !self.service.quit_when_closed {
+            let pending_open_file = self.pending_open_file.take();
             let pending_watch = self.pending_watch_rule.take();
             let pending_page = self.pending_page.take();
-            if let Some(rule) = pending_watch {
+            if let Some(path) = pending_open_file {
+                self.front_pending = None;
+                self.open_file(path);
+            } else if let Some(rule) = pending_watch {
                 self.front_pending = None;
                 self.show_watch_rule(rule);
             } else if let Some(minute) = self.front_pending.take() {
@@ -1287,6 +1345,17 @@ define_class!(
     unsafe impl NSObjectProtocol for Delegate {}
 
     unsafe impl NSApplicationDelegate for Delegate {
+        #[unsafe(method(application:openFiles:))]
+        fn open_files(&self, app: &NSApplication, filenames: &NSArray<NSString>) {
+            let path = pick_open_file(filenames.iter().map(|s| s.to_string()));
+            if let Some(path) = path {
+                if let Ok(mut shell) = self.ivars().try_borrow_mut() {
+                    shell.open_file(path);
+                }
+                wake_recorder();
+            }
+            app.replyToOpenOrPrint(NSApplicationDelegateReply::Success);
+        }
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn reopen(&self, _app: &NSApplication, _visible: bool) -> bool {
             if let Ok(mut shell) = self.ivars().try_borrow_mut() {
@@ -1863,7 +1932,19 @@ mod tests {
         );
         assert_eq!(
             status_tooltip(crate::i18n::Language::ZhCn, Phase::Idle, ""),
-            "协议分析器 · 监控待机"
+            "Pakt · 监控待机"
+        );
+        assert_eq!(
+            status_tooltip(crate::i18n::Language::ZhCn, Phase::Live, "en0"),
+            "Pakt · 正在监控 en0"
+        );
+        assert_eq!(
+            status_tooltip(crate::i18n::Language::ZhCn, Phase::Request, ""),
+            "Pakt · 等待系统授权"
+        );
+        assert_eq!(
+            status_tooltip(crate::i18n::Language::ZhCn, Phase::Stopping, ""),
+            "Pakt · 正在停止监控"
         );
     }
 
@@ -1932,6 +2013,8 @@ mod tests {
         shell.service.state.quit = 1;
         shell.service.state.open_page = Some("topology".into());
         shell.service.state.open_page_seq = 5;
+        shell.service.state.open_file = Some("/tmp/demo.pcapng".into());
+        shell.service.state.open_file_seq = 9;
         shell.service.state.focus_watch_rule = Some(serde_json::json!({"name": "Safari"}));
         shell.service.state.focus_watch_seq = 7;
         shell.service.state.unpin_watch_seq = 4;
@@ -1952,10 +2035,56 @@ mod tests {
         assert_eq!(shell.service.state.suspended, 0);
         assert_eq!(shell.service.state.quit, 0);
         assert!(shell.service.state.open_page.is_none());
+        assert!(shell.service.state.open_file.is_none());
         assert!(shell.service.state.focus_watch_rule.is_none());
         // Monotonic sequence counters are preserved across window reaps.
         assert_eq!(shell.service.state.open_page_seq, 5);
+        assert_eq!(shell.service.state.open_file_seq, 9);
         assert_eq!(shell.service.state.focus_watch_seq, 7);
         assert_eq!(shell.service.state.unpin_watch_seq, 4);
+    }
+
+    #[test]
+    fn pick_open_file_and_shell_open_file_handle_running_and_suspended_windows() {
+        use std::{os::unix::net::UnixStream, process::Command as ProcessCommand};
+
+        assert_eq!(pick_open_file(Vec::<String>::new()), None);
+        assert_eq!(pick_open_file(["   ".into(), "".into()]), None);
+        assert_eq!(
+            pick_open_file(["/tmp/readme.txt".into(), "/tmp/trace.PCAPNG".into()]),
+            Some("/tmp/trace.PCAPNG".into())
+        );
+        assert_eq!(
+            pick_open_file(["/tmp/capture.dmp".into()]),
+            Some("/tmp/capture.dmp".into())
+        );
+
+        let (parent_sock, _viewer_sock) = UnixStream::pair().unwrap();
+        let transport = transport::Parent::new(parent_sock, || {}).unwrap();
+        let process = ProcessCommand::new("/bin/sleep").arg("30").spawn().unwrap();
+        let mut shell = Shell::default();
+        shell.window = Some(Window {
+            transport,
+            process,
+            last: None,
+        });
+
+        // Running window receives open_file + monotonic open_file_seq + front bump immediately.
+        shell.open_file("/tmp/a.pcapng".into());
+        assert_eq!(
+            shell.service.state.open_file.as_deref(),
+            Some("/tmp/a.pcapng")
+        );
+        assert_eq!(shell.service.state.open_file_seq, 1);
+        assert_eq!(shell.service.state.front, 1);
+        assert!(shell.pending_open_file.is_none());
+
+        // Detaching window defers open_file to the replacement window instead of the dying child.
+        shell.service.state.suspended = 42;
+        shell.open_file("/tmp/b.pcap".into());
+        assert_eq!(shell.pending_open_file.as_deref(), Some("/tmp/b.pcap"));
+        assert_eq!(shell.service.state.open_file_seq, 1);
+
+        shell.cleanup_for_termination();
     }
 }

@@ -354,6 +354,153 @@ struct Interface {
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+fn pcapng_ts_resolution(frequency: u64) -> Result<u8, String> {
+    (0u8..=19)
+        .find(|&e| 10u64.checked_pow(e as u32) == Some(frequency))
+        .or_else(|| {
+            (0u8..=63)
+                .find(|&e| 2u64.checked_pow(e as u32) == Some(frequency))
+                .map(|e| 0x80 | e)
+        })
+        .ok_or_else(|| "timestamp frequency cannot be represented in PCAPNG".into())
+}
+
+/// Bounded-memory streaming PCAPNG writer for single-interface live captures.
+/// Emits a valid SHB + IDB immediately on creation (so 0-packet captures still
+/// produce a valid empty PCAPNG file) and streams EPB blocks directly to `W`.
+pub struct LivePcapngWriter<W: Write> {
+    writer: pcap_file::pcapng::PcapNgWriter<W>,
+    linktype: u32,
+    ticks_per_second: u64,
+    timestamp_offset_seconds: i64,
+    packets: u64,
+    truncated: u64,
+}
+
+impl<W: Write> LivePcapngWriter<W> {
+    pub fn new(
+        writer: W,
+        linktype: u32,
+        ticks_per_second: u64,
+        timestamp_offset_seconds: i64,
+        snaplen: u32,
+        interface_name: Option<&str>,
+        comment: Option<&str>,
+    ) -> Result<Self, String> {
+        use pcap_file::{
+            pcapng::{
+                blocks::{
+                    interface_description::{
+                        InterfaceDescriptionBlock, InterfaceDescriptionOption,
+                    },
+                    section_header::{SectionHeaderBlock, SectionHeaderOption},
+                    Block,
+                },
+                PcapNgWriter,
+            },
+            DataLink,
+        };
+        use std::borrow::Cow;
+
+        if linktype > u16::MAX as u32 {
+            return Err("linktype cannot be represented in PCAPNG".into());
+        }
+        let resolution = pcapng_ts_resolution(ticks_per_second)?;
+        let shb_options = match comment {
+            Some(text) => vec![SectionHeaderOption::Comment(Cow::Owned(
+                truncate_utf8_bytes(text, usize::from(u16::MAX)).to_owned(),
+            ))],
+            None => Vec::new(),
+        };
+        let section = SectionHeaderBlock {
+            options: shb_options,
+            ..Default::default()
+        };
+        let mut writer = PcapNgWriter::with_section_header(writer, section).map_err(err)?;
+        let mut idb_options = vec![
+            InterfaceDescriptionOption::IfTsResol(resolution),
+            InterfaceDescriptionOption::IfTsOffset(timestamp_offset_seconds as u64),
+        ];
+        if let Some(name) = interface_name {
+            let bounded = truncate_utf8_bytes(name, usize::from(u16::MAX));
+            idb_options.push(InterfaceDescriptionOption::IfName(Cow::Borrowed(bounded)));
+        }
+        let idb = InterfaceDescriptionBlock {
+            linktype: DataLink::from(linktype),
+            snaplen,
+            options: idb_options,
+        };
+        writer
+            .write_block(&Block::InterfaceDescription(idb))
+            .map_err(err)?;
+        Ok(Self {
+            writer,
+            linktype,
+            ticks_per_second,
+            timestamp_offset_seconds,
+            packets: 0,
+            truncated: 0,
+        })
+    }
+
+    pub fn write_observation(&mut self, obs: &Observation) -> Result<(), String> {
+        use pcap_file::pcapng::blocks::{enhanced_packet::EnhancedPacketBlock, Block};
+        use std::{borrow::Cow, time::Duration};
+
+        if obs.data.len() > obs.original_len as usize || obs.data.len() > u32::MAX as usize {
+            return Err("invalid captured or original length".into());
+        }
+        if obs.linktype != self.linktype
+            || obs.ticks_per_second != Some(self.ticks_per_second)
+            || obs.timestamp_offset_seconds != Some(self.timestamp_offset_seconds)
+        {
+            return Err(
+                "live export requires one interface and consistent timestamp metadata".into(),
+            );
+        }
+        let ticks = obs.timestamp_ticks.ok_or("observation missing timestamp")?;
+        let epb = EnhancedPacketBlock {
+            interface_id: 0,
+            timestamp: Duration::from_nanos(ticks),
+            original_len: obs.original_len,
+            data: Cow::Borrowed(&obs.data),
+            options: Vec::new(),
+        };
+        self.writer
+            .write_block(&Block::EnhancedPacket(epb))
+            .map_err(err)?;
+        self.packets += 1;
+        self.truncated += u64::from(obs.data.len() < obs.original_len as usize);
+        Ok(())
+    }
+
+    pub fn packets(&self) -> u64 {
+        self.packets
+    }
+
+    pub fn truncated(&self) -> u64 {
+        self.truncated
+    }
+
+    pub fn flush(&mut self) -> Result<(), String> {
+        self.writer.get_mut().flush().map_err(err)
+    }
+
+    pub fn finish(mut self) -> Result<W, String> {
+        self.flush()?;
+        Ok(self.writer.into_inner())
+    }
+}
 fn rate(res: u8) -> Option<u64> {
     if res & 128 != 0 {
         2u64.checked_pow((res & 127) as u32)
@@ -830,14 +977,7 @@ impl Capture {
         let frequency = first
             .ticks_per_second
             .ok_or("timestamp frequency unknown")?;
-        let resolution = (0u8..=19)
-            .find(|&e| 10u64.checked_pow(e as u32) == Some(frequency))
-            .or_else(|| {
-                (0u8..=63)
-                    .find(|&e| 2u64.checked_pow(e as u32) == Some(frequency))
-                    .map(|e| 0x80 | e)
-            })
-            .ok_or("timestamp frequency cannot be represented in PCAPNG")?;
+        let resolution = pcapng_ts_resolution(frequency)?;
         let offset = first
             .timestamp_offset_seconds
             .ok_or("timestamp offset unknown")?;
@@ -872,7 +1012,8 @@ impl Capture {
             StopReason::Failed(e) => ("failed", hex(e)),
         };
         let comment=format!("protocol-analyzer-session-v1\nbackend={}\ninterface={}\nclock={}\nstop={}\nfailure={}\nkernel_dropped={}\napplication_dropped={}\nfiltered={}",hex(&source.backend),optional_hex(source.interface.as_deref()),optional_hex(source.clock.as_deref()),stop_text,failure,count_text(&self.quality.dropped),count_text(&self.quality.application_dropped),count_text(&self.quality.filtered));
-        let comments = vec![SectionHeaderOption::Comment(Cow::Owned(comment))];
+        let bounded_comment = truncate_utf8_bytes(&comment, usize::from(u16::MAX)).to_owned();
+        let comments = vec![SectionHeaderOption::Comment(Cow::Owned(bounded_comment))];
         let section = SectionHeaderBlock {
             options: comments,
             ..Default::default()
@@ -884,7 +1025,8 @@ impl Capture {
             InterfaceDescriptionOption::IfTsOffset(offset as u64),
         ];
         if let Some(name) = &source.interface {
-            options.push(InterfaceDescriptionOption::IfName(Cow::Borrowed(name)));
+            let bounded_name = truncate_utf8_bytes(name, usize::from(u16::MAX));
+            options.push(InterfaceDescriptionOption::IfName(Cow::Borrowed(bounded_name)));
         }
         let idb = InterfaceDescriptionBlock {
             linktype: DataLink::from(first.linktype),
@@ -2233,6 +2375,102 @@ mod tests {
         assert_eq!(dns_l7.protocol, l7::L7Protocol::Dns);
         assert_eq!(dns_l7.host_or_sni.as_deref(), Some("example.com"));
         assert!(!dns_l7.is_error);
+    }
+
+    #[test]
+    fn pcapng_live_export_and_streaming_writer_bound_option_lengths_and_emit_empty_captures() {
+        // UTF-8 boundary truncation must never split a multi-byte character.
+        let sample = "中".repeat(4); // 12 bytes (3 bytes per char)
+        assert_eq!(truncate_utf8_bytes(&sample, 10), "中中中");
+        assert_eq!(truncate_utf8_bytes(&sample, 9), "中中中");
+        assert_eq!(truncate_utf8_bytes(&sample, 2), "");
+
+        // 1. LivePcapngWriter emits a valid empty PCAPNG on 0 packets, even with oversized options.
+        let huge_name = "网".repeat(25_000); // 75,000 UTF-8 bytes > u16::MAX
+        let huge_comment = "c".repeat(70_000);
+        let empty_writer = LivePcapngWriter::new(
+            Vec::new(),
+            101,
+            1_000_000_000,
+            0,
+            0,
+            Some(&huge_name),
+            Some(&huge_comment),
+        )
+        .unwrap();
+        assert_eq!(empty_writer.packets(), 0);
+        assert_eq!(empty_writer.truncated(), 0);
+        let empty_bytes = empty_writer.finish().unwrap();
+        let empty_cap = Capture::from_bytes(empty_bytes).unwrap();
+        assert_eq!(empty_cap.format, "pcapng");
+        assert!(empty_cap.packets.is_empty());
+
+        // 2. LivePcapngWriter streams packets accurately and tracks truncation.
+        let mut stream_writer = LivePcapngWriter::new(
+            Vec::new(),
+            101,
+            1_000_000_000,
+            0,
+            0,
+            Some("raw:192.0.2.10"),
+            None,
+        )
+        .unwrap();
+        let obs1 = Observation {
+            timestamp_ticks: Some(1_700_000_000_123_456_789),
+            ticks_per_second: Some(1_000_000_000),
+            timestamp_offset_seconds: Some(0),
+            interface_id: 0,
+            section: 0,
+            linktype: 101,
+            original_len: 20,
+            data: vec![0x45; 20],
+        };
+        let obs2 = Observation {
+            timestamp_ticks: Some(1_700_000_001_000_000_000),
+            ticks_per_second: Some(1_000_000_000),
+            timestamp_offset_seconds: Some(0),
+            interface_id: 0,
+            section: 0,
+            linktype: 101,
+            original_len: 100,
+            data: vec![0x45; 20],
+        };
+        stream_writer.write_observation(&obs1).unwrap();
+        stream_writer.write_observation(&obs2).unwrap();
+        assert_eq!(stream_writer.packets(), 2);
+        assert_eq!(stream_writer.truncated(), 1);
+        let streamed_cap = Capture::from_bytes(stream_writer.finish().unwrap()).unwrap();
+        assert_eq!(streamed_cap.packets.len(), 2);
+        assert_eq!(
+            streamed_cap.packets[0].timestamp_ns,
+            Some(1_700_000_000_123_456_789)
+        );
+        assert_eq!(streamed_cap.quality.truncated, 1);
+
+        // 3. export_live_pcapng bounds oversized SHB Comment and IDB IfName without failing.
+        let capture = Capture::from_observations(
+            vec![obs1],
+            SourceMetadata {
+                backend: "test-backend".into(),
+                interface: Some(huge_name),
+                clock: Some("utc".into()),
+            },
+            StopReason::Failed("err-".repeat(20_000)),
+            Knowledge::Known(0),
+            Knowledge::Unknown,
+        )
+        .unwrap();
+        let out_path = std::env::temp_dir().join(format!(
+            "pa-core-bounded-opt-{}.pcapng",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&out_path);
+        capture.export_live_pcapng(&out_path).unwrap();
+        let reopened = Capture::open(&out_path).unwrap();
+        let _ = fs::remove_file(&out_path);
+        assert_eq!(reopened.format, "pcapng");
+        assert_eq!(reopened.packets.len(), 1);
     }
 }
 

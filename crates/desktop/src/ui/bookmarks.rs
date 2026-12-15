@@ -39,12 +39,12 @@ impl Analyzer {
         }
     }
 
-    /// Exact width reserved for the left-click-mark / right-click-menu bookmark button.
+    /// Exact width reserved for the split bookmark button (`[🔖 Bookmark | ⌄]`).
     pub(super) fn bookmarks_button_width(&self, ui: &egui::Ui) -> f32 {
         let label = self.bookmarks_button_label(ui.ctx());
         let text_w = theme::metrics::Size::Regular.text_width(ui, &label);
-        // 16pt horizontal padding + 11pt ribbon icon + 5pt gap + label + 6pt gap + 9pt right-click mouse glyph.
-        (16.0 + 11.0 + 5.0 + text_w + 6.0 + 9.0).ceil()
+        // 8pt left pad + 9pt ribbon + 6pt gap + label + 8pt right pad + 1pt divider + 20pt chevron zone.
+        (8.0 + 9.0 + 6.0 + text_w + 8.0 + 1.0 + 20.0).ceil()
     }
 
     #[cfg(target_os = "macos")]
@@ -252,38 +252,103 @@ impl Analyzer {
         let origin = self.clock_origin();
         let button_label = self.bookmarks_button_label(ui.ctx());
         let width = self.bookmarks_button_width(ui);
-        let (rect, response) =
-            ui.allocate_exact_size(egui::vec2(width, theme::CONTROL_HEIGHT), egui::Sense::click());
-        let menu_open = response.context_menu_opened();
-        let hovered = response.hovered();
-        let pressed = response.is_pointer_button_down_on();
-        response.widget_info(|| {
+        let (rect, outer_resp) =
+            ui.allocate_exact_size(egui::vec2(width, theme::CONTROL_HEIGHT), egui::Sense::hover());
+        let chevron_w = 20.0_f32;
+        let split_x = (rect.right() - chevron_w - 1.0).max(rect.left() + 24.0);
+        let primary_rect = Rect::from_min_max(rect.min, egui::pos2(split_x, rect.bottom()));
+        let chevron_rect = Rect::from_min_max(egui::pos2(split_x + 1.0, rect.top()), rect.max);
+
+        let primary_resp = ui.interact(
+            primary_rect,
+            outer_resp.id.with("mark"),
+            egui::Sense::click(),
+        );
+        let chevron_resp = ui.interact(
+            chevron_rect,
+            outer_resp.id.with("menu"),
+            egui::Sense::click(),
+        );
+        let popup_id = outer_resp.id.with("bookmarks-popup");
+        let popup_open = ui.memory(|m| m.is_popup_open(popup_id));
+        let context_open =
+            primary_resp.context_menu_opened() || chevron_resp.context_menu_opened();
+        let menu_open = popup_open || context_open;
+        let primary_hovered = primary_resp.hovered();
+        let chevron_hovered = chevron_resp.hovered();
+        let primary_pressed = primary_resp.is_pointer_button_down_on();
+        let chevron_pressed = chevron_resp.is_pointer_button_down_on();
+
+        primary_resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &button_label)
+        });
+        chevron_resp.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::Button,
+                ui.is_enabled(),
+                menu_open,
+                crate::i18n::t(lang, "Bookmark list", "标记列表"),
+            )
         });
 
         if ui.is_rect_visible(rect) {
             let p = ui.painter();
-            let fill = if menu_open || pressed {
-                theme::SELECTION
-            } else if hovered {
-                theme::ROLL_OVER
-            } else {
-                theme::CANVAS
-            };
-            let border = if menu_open || pressed {
+            let border = if menu_open || primary_pressed || chevron_pressed {
                 theme::with_alpha(theme::ACCENT, 150)
+            } else if primary_hovered || chevron_hovered {
+                Color32::from_rgb(198, 206, 218)
             } else {
                 theme::HAIRLINE
             };
             p.rect(
                 rect,
                 egui::CornerRadius::same(theme::controls::RADIUS),
-                fill,
+                theme::CANVAS,
                 egui::Stroke::new(1.0_f32, border),
                 egui::StrokeKind::Inside,
             );
-            if response.has_focus() {
-                theme::focus(p, rect);
+            if primary_hovered || primary_pressed {
+                p.rect_filled(
+                    primary_rect.shrink2(egui::vec2(1.0, 1.0)),
+                    egui::CornerRadius {
+                        nw: theme::controls::RADIUS - 1,
+                        sw: theme::controls::RADIUS - 1,
+                        ne: 0,
+                        se: 0,
+                    },
+                    if primary_pressed {
+                        theme::SELECTION
+                    } else {
+                        theme::ROLL_OVER
+                    },
+                );
+            }
+            if chevron_hovered || chevron_pressed || menu_open {
+                p.rect_filled(
+                    chevron_rect.shrink2(egui::vec2(1.0, 1.0)),
+                    egui::CornerRadius {
+                        nw: 0,
+                        sw: 0,
+                        ne: theme::controls::RADIUS - 1,
+                        se: theme::controls::RADIUS - 1,
+                    },
+                    if menu_open || chevron_pressed {
+                        theme::SELECTION
+                    } else {
+                        theme::ROLL_OVER
+                    },
+                );
+            }
+            p.vline(
+                split_x + 0.5,
+                (rect.center().y - 7.0)..=(rect.center().y + 7.0),
+                egui::Stroke::new(1.0_f32, theme::HAIRLINE),
+            );
+            if primary_resp.has_focus() {
+                theme::focus(p, primary_rect);
+            }
+            if chevron_resp.has_focus() {
+                theme::focus(p, chevron_rect);
             }
 
             // Leading vector bookmark ribbon icon (filled purple when marks exist).
@@ -313,7 +378,7 @@ impl Analyzer {
             } else {
                 let stroke_color = if !can_mark {
                     theme::MUTED
-                } else if hovered || menu_open {
+                } else if primary_hovered || menu_open {
                     theme::ACCENT_STRONG
                 } else {
                     theme::INK
@@ -324,19 +389,18 @@ impl Analyzer {
                 ));
             }
 
-            // Label text.
-            let text_color = if menu_open {
-                theme::ACCENT_STRONG
-            } else if !can_mark {
+            // Primary segment label text.
+            let text_color = if !can_mark {
                 theme::MUTED
+            } else if primary_hovered || primary_pressed {
+                theme::ACCENT_STRONG
             } else {
                 theme::INK
             };
-            let text_left = ribbon_x + 11.0 + 5.0;
-            let mouse_left = rect.right() - 8.0 - 9.0;
+            let text_left = ribbon_x + ribbon_w + 6.0;
             let text_rect = Rect::from_min_max(
                 egui::pos2(text_left, rect.top()),
-                egui::pos2((mouse_left - 4.0).max(text_left), rect.bottom()),
+                egui::pos2((split_x - 4.0).max(text_left), rect.bottom()),
             );
             theme::line(
                 p,
@@ -347,62 +411,24 @@ impl Analyzer {
                 egui::Align::Min,
             );
 
-            // Trailing vector right-click mouse glyph (top-right quadrant highlighted).
-            let m_rect = Rect::from_min_size(
-                egui::pos2(mouse_left, rect.center().y - 6.0),
-                egui::vec2(9.0, 12.0),
-            );
-            let right_btn_rect = Rect::from_min_max(
-                egui::pos2(m_rect.center().x + 0.5, m_rect.top() + 1.0),
-                egui::pos2(m_rect.right() - 1.0, m_rect.top() + 5.5),
-            );
-            let accent = if hovered || menu_open {
+            // Trailing chevron for bookmark list menu.
+            let chevron_color = if menu_open || chevron_hovered {
                 theme::ACCENT_STRONG
-            } else {
-                theme::ACCENT
-            };
-            p.rect_filled(
-                right_btn_rect,
-                egui::CornerRadius {
-                    nw: 0,
-                    ne: 3,
-                    sw: 0,
-                    se: 0,
-                },
-                accent,
-            );
-            let outline = if hovered || menu_open {
-                theme::INK
             } else {
                 theme::MUTED
             };
-            p.rect_stroke(
-                m_rect,
-                egui::CornerRadius::same(4),
-                egui::Stroke::new(1.0_f32, outline),
-                egui::StrokeKind::Inside,
-            );
-            p.line_segment(
-                [
-                    egui::pos2(m_rect.center().x, m_rect.top() + 1.0),
-                    egui::pos2(m_rect.center().x, m_rect.top() + 5.5),
-                ],
-                egui::Stroke::new(0.85_f32, outline),
-            );
-            p.line_segment(
-                [
-                    egui::pos2(m_rect.left() + 1.0, m_rect.top() + 5.5),
-                    egui::pos2(m_rect.right() - 1.0, m_rect.top() + 5.5),
-                ],
-                egui::Stroke::new(0.85_f32, outline),
-            );
+            theme::controls::chevron(ui, chevron_rect, chevron_color, menu_open);
         }
 
         let mut chosen = None;
         let mut remove_idx: Option<usize> = None;
         let mut add_now = false;
         let mut clear_all = false;
-        if response.clicked() {
+        let mut close_split_popup = false;
+        if primary_resp.clicked() {
+            if popup_open {
+                ui.memory_mut(|m| m.close_popup());
+            }
             if can_mark {
                 add_now = true;
             } else {
@@ -411,340 +437,397 @@ impl Analyzer {
                     theme::ToastKind::Info,
                     crate::i18n::t(
                         lang,
-                        "Cannot add new bookmarks right now; right-click to manage existing bookmarks",
-                        "当前不可新增标记，请右键管理已有标记",
+                        "Cannot add new bookmarks right now; click ⌄ or right-click to manage existing bookmarks",
+                        "当前不可新增标记，请点击 ⌄ 或右键管理已有标记",
                     ),
                 );
             }
         }
-        let tooltip = if can_mark {
+        if chevron_resp.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(popup_id));
+        }
+        let primary_tooltip = if can_mark {
             crate::i18n::t(
                 lang,
-                "Left-click: Bookmark current instant (M)\nRight-click: Open bookmark menu (jump / remove / clear)",
-                "左键：立即标记当前时刻 (M)\n右键：打开标记管理菜单（跳转 / 删除 / 清空）",
+                "Click to bookmark current instant (M) · Click ⌄ or right-click for bookmark list",
+                "点击立即标记当前时刻 (M) · 点击 ⌄ 或右键管理标记列表",
             )
         } else {
             crate::i18n::t(
                 lang,
-                "Cannot add bookmarks right now · Right-click to open bookmark menu",
-                "当前不可新增标记 · 右键打开标记管理菜单",
+                "Cannot add bookmarks right now · Click ⌄ or right-click for bookmark list",
+                "当前不可新增标记 · 点击 ⌄ 或右键管理标记列表",
             )
         };
-        response
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(tooltip)
-            .context_menu(|ui| {
-                ui.set_min_width(276.0);
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                theme::controls::compact_row(ui);
-                ui.spacing_mut().item_spacing.y = 4.0;
-                ui.horizontal(|ui| {
-                    let add_clicked = ui
-                        .scope(|ui| {
-                            let widgets = &mut ui.visuals_mut().widgets;
-                            widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-                            widgets.inactive.bg_stroke = Stroke::NONE;
-                            widgets.hovered.weak_bg_fill = theme::SELECTION;
-                            widgets.hovered.bg_stroke = Stroke::NONE;
-                            widgets.active.weak_bg_fill = theme::SELECTION;
-                            widgets.active.bg_stroke = Stroke::NONE;
-                            let label = egui::RichText::new(crate::i18n::t(
+        let chevron_tooltip = crate::i18n::t(
+            lang,
+            "Open bookmark list (jump, remove, clear)",
+            "展开标记列表（跳转、删除、清空）",
+        );
+
+        let markers_snapshot = &self.markers_ns;
+        let mut render_menu_body = |ui: &mut egui::Ui, is_popup: bool| {
+            ui.set_min_width(276.0);
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            theme::controls::compact_row(ui);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.horizontal(|ui| {
+                let add_clicked = ui
+                    .scope(|ui| {
+                        let widgets = &mut ui.visuals_mut().widgets;
+                        widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                        widgets.inactive.bg_stroke = Stroke::NONE;
+                        widgets.hovered.weak_bg_fill = theme::SELECTION;
+                        widgets.hovered.bg_stroke = Stroke::NONE;
+                        widgets.active.weak_bg_fill = theme::SELECTION;
+                        widgets.active.bg_stroke = Stroke::NONE;
+                        let label = egui::RichText::new(crate::i18n::t(
+                            lang,
+                            "Bookmark Now (M)",
+                            "标记当前时刻 (M)",
+                        ))
+                        .size(theme::CAPTION_TEXT_SIZE)
+                        .color(if can_mark {
+                            theme::ACCENT_STRONG
+                        } else {
+                            theme::MUTED
+                        });
+                        let label = if can_mark { label.strong() } else { label };
+                        ui.add_enabled(can_mark, theme::controls::menu_item(label))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(crate::i18n::t(
                                 lang,
-                                "Bookmark Now (M)",
-                                "标记当前时刻 (M)",
+                                "Bookmark live edge or window center; you can also right-click the timeline",
+                                "记录当前实时最新点或视窗中心时刻，也可在时间轴右键打标",
                             ))
-                            .size(theme::CAPTION_TEXT_SIZE)
-                            .color(if can_mark {
-                                theme::ACCENT_STRONG
-                            } else {
-                                theme::MUTED
-                            });
-                            let label = if can_mark { label.strong() } else { label };
-                            ui.add_enabled(can_mark, theme::controls::menu_item(label))
+                            .clicked()
+                    })
+                    .inner;
+                if add_clicked {
+                    add_now = true;
+                    if is_popup {
+                        close_split_popup = true;
+                    } else {
+                        ui.close_menu();
+                    }
+                }
+                if !markers_snapshot.is_empty() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let clear_clicked = ui
+                            .scope(|ui| {
+                                let widgets = &mut ui.visuals_mut().widgets;
+                                widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                                widgets.inactive.bg_stroke = Stroke::NONE;
+                                widgets.hovered.weak_bg_fill = theme::ERROR_SURFACE;
+                                widgets.hovered.bg_stroke =
+                                    Stroke::new(1.0_f32, theme::with_alpha(theme::ERROR, 80));
+                                widgets.hovered.fg_stroke.color = theme::ERROR;
+                                widgets.active.weak_bg_fill = theme::ERROR_SURFACE;
+                                widgets.active.bg_stroke = Stroke::new(1.0_f32, theme::ERROR);
+                                widgets.active.fg_stroke.color = theme::ERROR;
+                                ui.add(theme::compact_button(
+                                    egui::RichText::new(crate::i18n::t(lang, "Clear", "清空"))
+                                        .size(theme::CAPTION_TEXT_SIZE)
+                                        .color(theme::MUTED),
+                                ))
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text(crate::i18n::t(
                                     lang,
-                                    "Bookmark live edge or window center; you can also right-click the timeline",
-                                    "记录当前实时最新点或视窗中心时刻，也可在时间轴右键打标",
+                                    "Clear all bookmarks in this session",
+                                    "清除当前会话的所有时间标记",
                                 ))
                                 .clicked()
-                        })
-                        .inner;
-                    if add_clicked {
-                        add_now = true;
-                        ui.close_menu();
-                    }
-                    if !self.markers_ns.is_empty() {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let clear_clicked = ui
-                                .scope(|ui| {
-                                    let widgets = &mut ui.visuals_mut().widgets;
-                                    widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-                                    widgets.inactive.bg_stroke = Stroke::NONE;
-                                    widgets.hovered.weak_bg_fill = theme::ERROR_SURFACE;
-                                    widgets.hovered.bg_stroke =
-                                        Stroke::new(1.0_f32, theme::with_alpha(theme::ERROR, 80));
-                                    widgets.hovered.fg_stroke.color = theme::ERROR;
-                                    widgets.active.weak_bg_fill = theme::ERROR_SURFACE;
-                                    widgets.active.bg_stroke = Stroke::new(1.0_f32, theme::ERROR);
-                                    widgets.active.fg_stroke.color = theme::ERROR;
-                                    ui.add(theme::compact_button(
-                                        egui::RichText::new(crate::i18n::t(lang, "Clear", "清空"))
-                                            .size(theme::CAPTION_TEXT_SIZE)
-                                            .color(theme::MUTED),
-                                    ))
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text(crate::i18n::t(
-                                        lang,
-                                        "Clear all bookmarks in this session",
-                                        "清除当前会话的所有时间标记",
-                                    ))
-                                    .clicked()
-                                })
-                                .inner;
-                            if clear_clicked {
-                                clear_all = true;
+                            })
+                            .inner;
+                        if clear_clicked {
+                            clear_all = true;
+                            if is_popup {
+                                close_split_popup = true;
+                            } else {
                                 ui.close_menu();
                             }
-                        });
-                    }
-                });
-                ui.add_space(2.0);
-                if self.markers_ns.is_empty() {
-                    egui::Frame::new()
-                        .fill(theme::PAPER)
-                        .stroke(Stroke::new(1.0_f32, theme::SUBTLE_BORDER))
-                        .corner_radius(8.0)
-                        .inner_margin(egui::Margin::symmetric(10, 10))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width().max(1.0));
-                            ui.label(
+                        }
+                    });
+                }
+            });
+            ui.add_space(2.0);
+            if markers_snapshot.is_empty() {
+                egui::Frame::new()
+                    .fill(theme::PAPER)
+                    .stroke(Stroke::new(1.0_f32, theme::SUBTLE_BORDER))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::symmetric(10, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width().max(1.0));
+                        ui.label(
+                            egui::RichText::new(crate::i18n::t(
+                                lang,
+                                "No bookmarks yet",
+                                "暂无标记",
+                            ))
+                            .size(theme::CAPTION_TEXT_SIZE)
+                            .color(theme::INK)
+                            .strong(),
+                        );
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
                                 egui::RichText::new(crate::i18n::t(
                                     lang,
-                                    "No bookmarks yet",
-                                    "暂无标记",
+                                    "Click Bookmark, press M, or right-click timeline to add",
+                                    "点击「标记」、按 M 或右键时间轴添加",
                                 ))
-                                .size(theme::CAPTION_TEXT_SIZE)
-                                .color(theme::INK)
-                                .strong(),
-                            );
-                            ui.add_space(2.0);
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(crate::i18n::t(
-                                        lang,
-                                        "Left-click button, press M, or right-click timeline to add",
-                                        "左键点击按钮、按 M 或右键时间轴添加",
-                                    ))
-                                    .size(12.0)
-                                    .color(theme::MUTED),
-                                )
-                                .wrap(),
-                            );
-                        });
-                } else {
-                    egui::Frame::new()
-                        .fill(theme::CANVAS)
-                        .stroke(Stroke::new(1.0_f32, theme::SUBTLE_BORDER))
-                        .corner_radius(10.0)
-                        .inner_margin(egui::Margin::symmetric(4, 4))
-                        .show(ui, |ui| {
-                            const BOOKMARK_ROW_HEIGHT: f32 = 30.0;
-                            let total = self.markers_ns.len();
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            egui::ScrollArea::vertical()
-                                .id_salt("bookmarks-context-list")
-                                .max_height(280.)
-                                .auto_shrink([false, true])
-                                .show_rows(ui, BOOKMARK_ROW_HEIGHT, total, |ui, range| {
-                                    ui.set_min_width(260.0);
-                                    for vis_idx in range {
-                                        let idx = total - 1 - vis_idx;
-                                        let time = self.markers_ns[idx];
-                                        let row_w = ui.available_width().max(240.0);
-                                        let (slot_rect, _) = ui.allocate_exact_size(
-                                            egui::vec2(row_w, BOOKMARK_ROW_HEIGHT),
-                                            egui::Sense::hover(),
+                                .size(12.0)
+                                .color(theme::MUTED),
+                            )
+                            .wrap(),
+                        );
+                    });
+            } else {
+                egui::Frame::new()
+                    .fill(theme::CANVAS)
+                    .stroke(Stroke::new(1.0_f32, theme::SUBTLE_BORDER))
+                    .corner_radius(10.0)
+                    .inner_margin(egui::Margin::symmetric(4, 4))
+                    .show(ui, |ui| {
+                        const BOOKMARK_ROW_HEIGHT: f32 = 30.0;
+                        let total = markers_snapshot.len();
+                        let desired_h = (total as f32 * BOOKMARK_ROW_HEIGHT).min(280.0);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        egui::ScrollArea::vertical()
+                            .id_salt("bookmarks-context-list")
+                            .min_scrolled_height(desired_h)
+                            .max_height(280.)
+                            .auto_shrink([false, true])
+                            .show_rows(ui, BOOKMARK_ROW_HEIGHT, total, |ui, range| {
+                                ui.set_min_width(260.0);
+                                for vis_idx in range {
+                                    let idx = total - 1 - vis_idx;
+                                    let time = markers_snapshot[idx];
+                                    let row_w = ui.available_width().max(240.0);
+                                    let (slot_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(row_w, BOOKMARK_ROW_HEIGHT),
+                                        egui::Sense::hover(),
+                                    );
+                                    if vis_idx > 0 && ui.is_rect_visible(slot_rect) {
+                                        ui.painter().hline(
+                                            (slot_rect.left() + 8.0)..=(slot_rect.right() - 8.0),
+                                            slot_rect.top() + 0.5,
+                                            Stroke::new(1.0_f32, theme::SUBTLE_BORDER),
                                         );
-                                        if vis_idx > 0 && ui.is_rect_visible(slot_rect) {
-                                            ui.painter().hline(
-                                                (slot_rect.left() + 8.0)..=(slot_rect.right() - 8.0),
-                                                slot_rect.top() + 0.5,
-                                                Stroke::new(1.0_f32, theme::SUBTLE_BORDER),
+                                    }
+                                    let row_rect = Rect::from_min_max(
+                                        egui::pos2(slot_rect.left(), slot_rect.top() + 2.0),
+                                        slot_rect.max,
+                                    );
+                                    let del_size = egui::vec2(22.0, 22.0);
+                                    let del_rect = Rect::from_center_size(
+                                        egui::pos2(
+                                            row_rect.right() - 13.0,
+                                            row_rect.center().y,
+                                        ),
+                                        del_size,
+                                    );
+                                    let jump_rect = Rect::from_min_max(
+                                        row_rect.min,
+                                        egui::pos2(
+                                            (del_rect.left() - 4.0).max(row_rect.left()),
+                                            row_rect.bottom(),
+                                        ),
+                                    );
+                                    let jump_resp = ui.interact(
+                                        jump_rect,
+                                        ui.id().with(("bookmark-row-jump", idx, time)),
+                                        egui::Sense::click(),
+                                    );
+                                    let del_resp = ui.interact(
+                                        del_rect,
+                                        ui.id().with(("bookmark-row-del", idx, time)),
+                                        egui::Sense::click(),
+                                    );
+                                    if ui.is_rect_visible(row_rect) {
+                                        let clock = crate::capture_clock::format_local(
+                                            Some(time as i128),
+                                            3,
+                                            false,
+                                        )
+                                        .unwrap_or_else(|| "—".to_owned());
+                                        let rel = origin
+                                            .map(|orig| {
+                                                ((i128::from(time) - orig) as f64 / 1e9)
+                                                    .max(0.0)
+                                            })
+                                            .map(|sec| {
+                                                format!(
+                                                    "+{}",
+                                                    super::format_duration_localized(lang, sec)
+                                                )
+                                            });
+                                        let p = ui.painter();
+                                        if jump_resp.hovered() {
+                                            p.rect_filled(
+                                                jump_rect,
+                                                f32::from(theme::controls::RADIUS),
+                                                theme::SELECTION,
                                             );
                                         }
-                                        let row_rect = Rect::from_min_max(
-                                            egui::pos2(slot_rect.left(), slot_rect.top() + 2.0),
-                                            slot_rect.max,
-                                        );
-                                        let del_size = egui::vec2(22.0, 22.0);
-                                        let del_rect = Rect::from_center_size(
+                                        if jump_resp.has_focus() {
+                                            theme::focus(p, jump_rect);
+                                        }
+                                        p.circle_filled(
                                             egui::pos2(
-                                                row_rect.right() - 13.0,
-                                                row_rect.center().y,
+                                                jump_rect.left() + 10.0,
+                                                jump_rect.center().y,
                                             ),
-                                            del_size,
+                                            2.6,
+                                            MARK_ACCENT,
                                         );
-                                        let jump_rect = Rect::from_min_max(
-                                            row_rect.min,
-                                            egui::pos2(
-                                                (del_rect.left() - 4.0).max(row_rect.left()),
-                                                row_rect.bottom(),
-                                            ),
-                                        );
-                                        let jump_resp = ui.interact(
-                                            jump_rect,
-                                            ui.id().with(("bookmark-row-jump", idx, time)),
-                                            egui::Sense::click(),
-                                        );
-                                        let del_resp = ui.interact(
-                                            del_rect,
-                                            ui.id().with(("bookmark-row-del", idx, time)),
-                                            egui::Sense::click(),
-                                        );
-                                        if ui.is_rect_visible(row_rect) {
-                                            let clock = crate::capture_clock::format_local(
-                                                Some(time as i128),
-                                                3,
-                                                false,
-                                            )
-                                            .unwrap_or_else(|| "—".to_owned());
-                                            let rel = origin
-                                                .map(|orig| {
-                                                    ((i128::from(time) - orig) as f64 / 1e9)
-                                                        .max(0.0)
-                                                })
-                                                .map(|sec| {
-                                                    format!(
-                                                        "+{}",
-                                                        super::format_duration_localized(lang, sec)
-                                                    )
-                                                });
-                                            let p = ui.painter();
-                                            if jump_resp.hovered() {
-                                                p.rect_filled(
-                                                    jump_rect,
-                                                    f32::from(theme::controls::RADIUS),
-                                                    theme::SELECTION,
-                                                );
-                                            }
-                                            if jump_resp.has_focus() {
-                                                theme::focus(p, jump_rect);
-                                            }
-                                            p.circle_filled(
-                                                egui::pos2(
-                                                    jump_rect.left() + 10.0,
-                                                    jump_rect.center().y,
-                                                ),
-                                                2.6,
-                                                MARK_ACCENT,
+                                        let rel_w = if let Some(rel_text) = &rel {
+                                            let font = numeric_font(ui, 11.5);
+                                            let galley = p.layout_no_wrap(
+                                                rel_text.clone(),
+                                                font,
+                                                theme::MUTED,
                                             );
-                                            let rel_w = if let Some(rel_text) = &rel {
-                                                let font = numeric_font(ui, 11.5);
-                                                let galley = p.layout_no_wrap(
-                                                    rel_text.clone(),
-                                                    font,
-                                                    theme::MUTED,
-                                                );
-                                                let w = galley.size().x;
-                                                let rel_rect = Rect::from_min_max(
-                                                    egui::pos2(
-                                                        (jump_rect.right() - w - 8.0)
-                                                            .max(jump_rect.left() + 20.0),
-                                                        jump_rect.top(),
-                                                    ),
-                                                    egui::pos2(
-                                                        jump_rect.right() - 6.0,
-                                                        jump_rect.bottom(),
-                                                    ),
-                                                );
-                                                let pos = Pos2::new(
-                                                    (rel_rect.right() - w).max(rel_rect.left()),
-                                                    rel_rect.center().y - galley.size().y * 0.5,
-                                                );
-                                                p.with_clip_rect(rel_rect).galley(
-                                                    pos,
-                                                    galley,
-                                                    theme::MUTED,
-                                                );
-                                                w + 14.0
-                                            } else {
-                                                6.0
-                                            };
-                                            let main_rect = Rect::from_min_max(
+                                            let w = galley.size().x;
+                                            let rel_rect = Rect::from_min_max(
                                                 egui::pos2(
-                                                    jump_rect.left() + 19.0,
+                                                    (jump_rect.right() - w - 8.0)
+                                                        .max(jump_rect.left() + 20.0),
                                                     jump_rect.top(),
                                                 ),
                                                 egui::pos2(
-                                                    (jump_rect.right() - rel_w)
-                                                        .max(jump_rect.left() + 19.0),
+                                                    jump_rect.right() - 6.0,
                                                     jump_rect.bottom(),
                                                 ),
                                             );
-                                            let primary = format!("#{:<2}  {clock}", idx + 1);
-                                            theme::line(
-                                                p,
-                                                main_rect,
-                                                &primary,
-                                                numeric_font(ui, theme::CAPTION_TEXT_SIZE),
-                                                if jump_resp.hovered() {
-                                                    theme::ACCENT_STRONG
-                                                } else {
-                                                    theme::INK
-                                                },
-                                                egui::Align::Min,
+                                            let pos = Pos2::new(
+                                                (rel_rect.right() - w).max(rel_rect.left()),
+                                                rel_rect.center().y - galley.size().y * 0.5,
                                             );
-                                            if del_resp.hovered() {
-                                                p.rect_filled(
-                                                    del_rect,
-                                                    f32::from(theme::controls::RADIUS),
-                                                    theme::ERROR_SURFACE,
-                                                );
-                                            }
-                                            theme::line(
-                                                p,
+                                            p.with_clip_rect(rel_rect).galley(
+                                                pos,
+                                                galley,
+                                                theme::MUTED,
+                                            );
+                                            w + 14.0
+                                        } else {
+                                            6.0
+                                        };
+                                        let main_rect = Rect::from_min_max(
+                                            egui::pos2(
+                                                jump_rect.left() + 19.0,
+                                                jump_rect.top(),
+                                            ),
+                                            egui::pos2(
+                                                (jump_rect.right() - rel_w)
+                                                    .max(jump_rect.left() + 19.0),
+                                                jump_rect.bottom(),
+                                            ),
+                                        );
+                                        let primary = format!("#{:<2}  {clock}", idx + 1);
+                                        theme::line(
+                                            p,
+                                            main_rect,
+                                            &primary,
+                                            numeric_font(ui, theme::CAPTION_TEXT_SIZE),
+                                            if jump_resp.hovered() {
+                                                theme::ACCENT_STRONG
+                                            } else {
+                                                theme::INK
+                                            },
+                                            egui::Align::Min,
+                                        );
+                                        if del_resp.hovered() {
+                                            p.rect_filled(
                                                 del_rect,
-                                                "×",
-                                                egui::FontId::proportional(
-                                                    theme::CAPTION_TEXT_SIZE,
-                                                ),
-                                                if del_resp.hovered() {
-                                                    theme::ERROR
-                                                } else {
-                                                    theme::MUTED
-                                                },
-                                                egui::Align::Center,
+                                                f32::from(theme::controls::RADIUS),
+                                                theme::ERROR_SURFACE,
                                             );
                                         }
-                                        if jump_resp
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .on_hover_text(crate::i18n::t(
-                                                lang,
-                                                "Click to center timeline on this bookmark",
-                                                "点击将时间轴居中定位到此标记",
-                                            ))
-                                            .clicked()
-                                        {
-                                            chosen = Some(time);
+                                        theme::line(
+                                            p,
+                                            del_rect,
+                                            "×",
+                                            egui::FontId::proportional(
+                                                theme::CAPTION_TEXT_SIZE,
+                                            ),
+                                            if del_resp.hovered() {
+                                                theme::ERROR
+                                            } else {
+                                                theme::MUTED
+                                            },
+                                            egui::Align::Center,
+                                        );
+                                    }
+                                    if jump_resp
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(crate::i18n::t(
+                                            lang,
+                                            "Click to center timeline on this bookmark",
+                                            "点击将时间轴居中定位到此标记",
+                                        ))
+                                        .clicked()
+                                    {
+                                        chosen = Some(time);
+                                        if is_popup {
+                                            close_split_popup = true;
+                                        } else {
                                             ui.close_menu();
                                         }
-                                        if del_resp
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .on_hover_text(crate::i18n::t(
-                                                lang,
-                                                "Delete this bookmark",
-                                                "删除这条标记",
-                                            ))
-                                            .clicked()
-                                        {
-                                            remove_idx = Some(idx);
-                                        }
                                     }
-                                });
-                        });
-                }
-            });
+                                    if del_resp
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(crate::i18n::t(
+                                            lang,
+                                            "Delete this bookmark",
+                                            "删除这条标记",
+                                        ))
+                                        .clicked()
+                                    {
+                                        remove_idx = Some(idx);
+                                    }
+                                }
+                            });
+                    });
+            }
+        };
+
+        primary_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(primary_tooltip)
+            .context_menu(|ui| render_menu_body(ui, false));
+        let chevron_resp = chevron_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(chevron_tooltip);
+        chevron_resp.context_menu(|ui| render_menu_body(ui, false));
+        if ui.memory(|m| m.is_popup_open(popup_id)) {
+            let screen = ui.input(|i| i.screen_rect());
+            let placement = if screen.bottom() - rect.bottom() >= 220.0
+                || screen.bottom() - rect.bottom() >= rect.top() - screen.top()
+            {
+                egui::AboveOrBelow::Below
+            } else {
+                egui::AboveOrBelow::Above
+            };
+            let popup_w = 276.0_f32.min((screen.width() - 24.0).max(180.0));
+            egui::popup::popup_above_or_below_widget(
+                ui,
+                popup_id,
+                &chevron_resp,
+                placement,
+                egui::popup::PopupCloseBehavior::CloseOnClickOutside,
+                |ui| {
+                    ui.set_width(popup_w);
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        render_menu_body(ui, true);
+                    });
+                },
+            );
+            if close_split_popup {
+                ui.memory_mut(|m| m.close_popup());
+            }
+        }
         if add_now {
             self.add_bookmark_at_current(ui.ctx());
         } else if clear_all {

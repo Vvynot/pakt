@@ -123,13 +123,28 @@ pub(crate) fn setting_row(ui: &mut Ui, name: &str, controls: impl FnOnce(&mut Ui
         controls(ui);
         return;
     }
+    let label_w = if available >= 380.0 {
+        168.0
+    } else {
+        LABEL_WIDTH
+    };
+    let font_id = egui::TextStyle::Body.resolve(ui.style());
+    let text_h = ui
+        .fonts(|f| {
+            f.layout(name.to_owned(), font_id, egui::Color32::WHITE, label_w)
+                .size()
+                .y
+        })
+        .ceil();
+    let row_h = (text_h + 4.0).max(metrics::CONTROL_HEIGHT);
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
-            egui::vec2(LABEL_WIDTH, metrics::CONTROL_HEIGHT),
-            egui::Layout::left_to_right(egui::Align::Center),
+            egui::vec2(label_w, row_h),
+            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
             |ui| {
-                ui.set_min_width(LABEL_WIDTH);
-                ui.label(name);
+                ui.set_width(label_w);
+                ui.set_min_height(row_h);
+                ui.add(egui::Label::new(name).wrap());
             },
         );
         // Long labels must not widen the form or push the scroll bar offscreen.
@@ -307,6 +322,74 @@ mod tests {
         assert!(
             pane.contains_rect(btn_bounds),
             "action button {btn_bounds:?} overflowed narrow pane {pane:?}"
+        );
+    }
+
+    #[test]
+    fn setting_row_expands_for_wrapped_labels_without_bleeding_into_dividers() {
+        let ctx = egui::Context::default();
+        let pane = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 260.0));
+        let mut upper_divider_y = 0.0_f32;
+        let mut lower_divider_y = 0.0_f32;
+        let out = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(pane),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    setting_row(ui, "Language", |ui| {
+                        let _ = ui.button("English");
+                    });
+                    let (top_div, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    upper_divider_y = top_div.center().y;
+                    setting_row(
+                        ui,
+                        "Close While Capturing Long Wrapped Preference Label",
+                        |ui| {
+                            let _ = ui.button("Keep Capturing");
+                        },
+                    );
+                    let (bot_div, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    lower_divider_y = bot_div.center().y;
+                });
+            },
+        );
+        let wrapped_bounds = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t)
+                    if t.galley
+                        .text()
+                        .starts_with("Close While Capturing Long Wrapped") =>
+                {
+                    assert!(
+                        t.galley.rows.len() >= 2,
+                        "long label must wrap onto multiple lines"
+                    );
+                    Some(t.galley.rect.translate(t.pos.to_vec2()))
+                }
+                _ => None,
+            })
+            .expect("wrapped setting_row label rendered");
+        assert!(
+            wrapped_bounds.top() >= upper_divider_y,
+            "wrapped label top {} bled above upper divider {}",
+            wrapped_bounds.top(),
+            upper_divider_y
+        );
+        assert!(
+            wrapped_bounds.bottom() <= lower_divider_y,
+            "wrapped label bottom {} bled below lower divider {}",
+            wrapped_bounds.bottom(),
+            lower_divider_y
         );
     }
 }

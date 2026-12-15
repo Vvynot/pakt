@@ -5,7 +5,7 @@ use crate::{
     source::{
         packet_filter::{
             AddressKind, DecodedField, FilterCondition, FilterPredicate, FilterRelation,
-            PacketFilterSet, UnknownField,
+            PacketFilterSet, ProjectedGroupExt, UnknownField,
         },
         Address, AddressDirection, AddressMatcher,
     },
@@ -61,6 +61,17 @@ enum Relation {
     UnknownMac,
 }
 
+fn default_lang() -> crate::i18n::Language {
+    #[cfg(test)]
+    {
+        crate::i18n::Language::ZhCn
+    }
+    #[cfg(not(test))]
+    {
+        crate::theme::thread_language()
+    }
+}
+
 impl Relation {
     fn label_localized(self, lang: crate::i18n::Language, field: Field, negated: bool) -> &'static str {
         match (self, negated) {
@@ -89,10 +100,6 @@ impl Relation {
         }
     }
 
-    fn label(self, field: Field, negated: bool) -> &'static str {
-        self.label_localized(crate::i18n::Language::ZhCn, field, negated)
-    }
-
     fn needs_value(self) -> bool {
         !matches!(self, Self::Unknown | Self::UnknownMac)
     }
@@ -115,10 +122,6 @@ impl Field {
             Self::App => crate::i18n::t(lang, "Process", "进程名"),
             Self::Pid => "PID",
         }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        self.label_localized(crate::i18n::Language::ZhCn)
     }
 
     fn is_address(self) -> bool {
@@ -167,27 +170,54 @@ impl Field {
         }
     }
 
+    #[cfg(test)]
     fn placeholder(self, relation: Relation) -> &'static str {
+        self.placeholder_localized(crate::i18n::Language::ZhCn, relation)
+    }
+
+    fn placeholder_localized(
+        self,
+        lang: crate::i18n::Language,
+        relation: Relation,
+    ) -> &'static str {
         match (self, relation) {
-            (Self::Text, _) => "输入要匹配的地址、协议或摘要",
+            (Self::Text, _) => crate::i18n::t(
+                lang,
+                "Match address, protocol, or summary",
+                "输入要匹配的地址、协议或摘要",
+            ),
             (
                 Self::SourceAddress | Self::DestinationAddress | Self::EitherAddress,
                 Relation::Network,
-            ) => "例如 192.0.2.0/24 或 2001:db8::/32",
+            ) => crate::i18n::t(
+                lang,
+                "e.g. 192.0.2.0/24 or 2001:db8::/32",
+                "例如 192.0.2.0/24 或 2001:db8::/32",
+            ),
             (Self::SourceAddress | Self::DestinationAddress | Self::EitherAddress, _) => {
-                "例如 192.0.2.10 或 2001:db8::1"
+                crate::i18n::t(
+                    lang,
+                    "e.g. 192.0.2.10 or 2001:db8::1",
+                    "例如 192.0.2.10 或 2001:db8::1",
+                )
             }
             (Self::SourcePort | Self::DestinationPort | Self::EitherPort, Relation::Range) => {
-                "例如 443-445（含两端）"
+                crate::i18n::t(lang, "e.g. 443-445 (inclusive)", "例如 443-445（含两端）")
             }
-            (Self::SourcePort | Self::DestinationPort | Self::EitherPort, _) => "例如 443",
-            (Self::CapturedLength, Relation::Range) => "例如 64-1500（字节，含两端）",
-            (Self::CapturedLength, _) => "例如 64（字节）",
-            (Self::App, _) => "输入完整进程名",
-            (Self::Pid, _) => "例如 12345",
-            (Self::Protocol, _) => "请选择协议",
-            (Self::Icmpv4, _) => "例如 8（回显请求）",
-            (Self::Direction, _) => "请选择方向",
+            (Self::SourcePort | Self::DestinationPort | Self::EitherPort, _) => {
+                crate::i18n::t(lang, "e.g. 443", "例如 443")
+            }
+            (Self::CapturedLength, Relation::Range) => crate::i18n::t(
+                lang,
+                "e.g. 64-1500 (bytes, inclusive)",
+                "例如 64-1500（字节，含两端）",
+            ),
+            (Self::CapturedLength, _) => crate::i18n::t(lang, "e.g. 64 (bytes)", "例如 64（字节）"),
+            (Self::App, _) => crate::i18n::t(lang, "Exact process name", "输入完整进程名"),
+            (Self::Pid, _) => crate::i18n::t(lang, "e.g. 12345", "例如 12345"),
+            (Self::Protocol, _) => crate::i18n::t(lang, "Select protocol", "请选择协议"),
+            (Self::Icmpv4, _) => crate::i18n::t(lang, "e.g. 8 (Echo Request)", "例如 8（回显请求）"),
+            (Self::Direction, _) => crate::i18n::t(lang, "Select direction", "请选择方向"),
         }
     }
 }
@@ -201,15 +231,32 @@ struct Rule {
 }
 
 impl Rule {
+    #[cfg(test)]
     fn summary(&self) -> String {
+        self.summary_localized(crate::i18n::Language::ZhCn)
+    }
+
+    fn summary_localized(&self, lang: crate::i18n::Language) -> String {
         let field = match (self.field, self.negated) {
-            (Field::EitherAddress, true) => "两端地址",
-            (Field::EitherPort, true) => "两端端口",
-            _ => self.field.label(),
+            (Field::EitherAddress, true) => crate::i18n::t(lang, "Both Addresses", "两端地址"),
+            (Field::EitherPort, true) => crate::i18n::t(lang, "Both Ports", "两端端口"),
+            _ => self.field.label_localized(lang),
         };
-        let label = format!("{field} {}", self.relation.label(self.field, self.negated));
+        let label = format!(
+            "{field} {}",
+            self.relation.label_localized(lang, self.field, self.negated)
+        );
         if self.relation.needs_value() {
-            format!("{label} {}", self.value)
+            let value = if self.field == Field::Direction {
+                match self.value.as_str() {
+                    "入站" | "Inbound" | "inbound" => crate::i18n::t(lang, "Inbound", "入站"),
+                    "出站" | "Outbound" | "outbound" => crate::i18n::t(lang, "Outbound", "出站"),
+                    other => other,
+                }
+            } else {
+                self.value.as_str()
+            };
+            format!("{label} {value}")
         } else {
             label
         }
@@ -367,7 +414,10 @@ impl PopupDraft {
     }
 }
 
-fn compile(groups: &[DraftGroup]) -> Result<PacketFilterSet, EditorError> {
+fn compile(
+    lang: crate::i18n::Language,
+    groups: &[DraftGroup],
+) -> Result<PacketFilterSet, EditorError> {
     let groups = groups
         .iter()
         .map(|group| {
@@ -375,7 +425,7 @@ fn compile(groups: &[DraftGroup]) -> Result<PacketFilterSet, EditorError> {
                 .tags
                 .iter()
                 .map(|tag| {
-                    parse_rule(&tag.rule).map_err(|message| EditorError::Rule {
+                    parse_rule_localized(lang, &tag.rule).map_err(|message| EditorError::Rule {
                         tag: tag.id,
                         message,
                     })
@@ -388,7 +438,17 @@ fn compile(groups: &[DraftGroup]) -> Result<PacketFilterSet, EditorError> {
 
 /// Inline typed filters use the same grammar and validation as the full editor.
 /// A bare IP is exact. Only an explicit slash switches to a network.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn quick_condition(
+    field: Field,
+    input: &str,
+    negated: bool,
+) -> Result<FilterCondition, String> {
+    quick_condition_localized(default_lang(), field, input, negated)
+}
+
+pub(crate) fn quick_condition_localized(
+    lang: crate::i18n::Language,
     field: Field,
     input: &str,
     negated: bool,
@@ -404,15 +464,26 @@ pub(crate) fn quick_condition(
     } else {
         field.relations()[0]
     };
-    parse_rule(&Rule {
-        field,
-        relation,
-        value: input.trim().to_owned(),
-        negated,
-    })
+    parse_rule_localized(
+        lang,
+        &Rule {
+            field,
+            relation,
+            value: input.trim().to_owned(),
+            negated,
+        },
+    )
 }
 
+#[cfg(test)]
 fn parse_rule(rule: &Rule) -> Result<FilterCondition, String> {
+    parse_rule_localized(crate::i18n::Language::ZhCn, rule)
+}
+
+fn parse_rule_localized(
+    lang: crate::i18n::Language,
+    rule: &Rule,
+) -> Result<FilterCondition, String> {
     let value = rule.value.trim();
     let field = rule.field;
     let relation = if rule.negated {
@@ -440,37 +511,64 @@ fn parse_rule(rule: &Rule) -> Result<FilterCondition, String> {
             Field::SourcePort | Field::DestinationPort | Field::EitherPort => {
                 UnknownField::Port(field.direction())
             }
-            Field::Text | Field::CapturedLength => return Err("此字段没有未知条件".into()),
+            Field::Text | Field::CapturedLength => {
+                return Err(crate::i18n::t(
+                    lang,
+                    "This field does not support unknown checks",
+                    "此字段没有未知条件",
+                )
+                .into())
+            }
         })
     } else {
         if value.is_empty() {
-            return Err(rule.field.placeholder(rule.relation).into());
+            return Err(rule.field.placeholder_localized(lang, rule.relation).into());
         }
         match field {
             Field::Text => FilterPredicate::TextContains(value.into()),
             Field::Protocol => FilterPredicate::Protocol(value.into()),
             Field::Icmpv4 => FilterPredicate::Icmpv4(Icmpv4Kind::from_type_number(
-                value
-                    .parse()
-                    .map_err(|_| "ICMPv4 类型必须是 0–255 的整数")?,
+                value.parse().map_err(|_| {
+                    crate::i18n::t(
+                        lang,
+                        "ICMPv4 type must be an integer from 0 to 255",
+                        "ICMPv4 类型必须是 0–255 的整数",
+                    )
+                })?,
             )),
             Field::Direction => FilterPredicate::Direction(match value {
                 "入站" | "Inbound" | "inbound" => PacketDirection::Inbound,
                 "出站" | "Outbound" | "outbound" => PacketDirection::Outbound,
-                _ => return Err("请选择入站或出站".into()),
+                _ => {
+                    return Err(crate::i18n::t(
+                        lang,
+                        "Choose Inbound or Outbound",
+                        "请选择入站或出站",
+                    )
+                    .into())
+                }
             }),
             Field::SourceAddress | Field::DestinationAddress | Field::EitherAddress => {
                 let matcher = if rule.relation == Relation::Network {
                     match value.parse() {
                         Ok(matcher @ AddressMatcher::Cidr { .. }) if value.contains('/') => matcher,
-                        _ => return Err("请输入有效的 CIDR 网段，例如 2001:db8::/32".into()),
+                        _ => {
+                            return Err(crate::i18n::t(
+                                lang,
+                                "Enter a valid CIDR subnet, e.g. 2001:db8::/32",
+                                "请输入有效的 CIDR 网段，例如 2001:db8::/32",
+                            )
+                            .into())
+                        }
                     }
                 } else {
-                    AddressMatcher::Exact(
-                        value
-                            .parse()
-                            .map_err(|_| "请输入有效的 IPv4、IPv6 或 MAC 地址")?,
-                    )
+                    AddressMatcher::Exact(value.parse().map_err(|_| {
+                        crate::i18n::t(
+                            lang,
+                            "Enter a valid IPv4, IPv6, or MAC address",
+                            "请输入有效的 IPv4、IPv6 或 MAC 地址",
+                        )
+                    })?)
                 };
                 FilterPredicate::Address {
                     direction: field.direction(),
@@ -481,20 +579,30 @@ fn parse_rule(rule: &Rule) -> Result<FilterCondition, String> {
                 FilterPredicate::Port {
                     direction: field.direction(),
                     range: parse_range(
+                        lang,
                         value,
                         rule.relation,
                         0u16,
                         u16::MAX,
-                        "端口必须是 0–65535 的整数",
+                        crate::i18n::t(
+                            lang,
+                            "Port must be an integer from 0 to 65535",
+                            "端口必须是 0–65535 的整数",
+                        ),
                     )?,
                 }
             }
             Field::CapturedLength => FilterPredicate::CapturedLength(parse_range(
+                lang,
                 value,
                 rule.relation,
                 0u32,
                 u32::MAX,
-                "请输入有效的非负字节数",
+                crate::i18n::t(
+                    lang,
+                    "Enter a valid non-negative byte count",
+                    "请输入有效的非负字节数",
+                ),
             )?),
             Field::App => FilterPredicate::ProcessName(rule.value.clone()),
             Field::Pid => FilterPredicate::ProcessId(
@@ -502,7 +610,9 @@ fn parse_rule(rule: &Rule) -> Result<FilterCondition, String> {
                     .parse::<i32>()
                     .ok()
                     .filter(|&pid| pid > 0)
-                    .ok_or("PID 必须是正整数")?,
+                    .ok_or_else(|| {
+                        crate::i18n::t(lang, "PID must be a positive integer", "PID 必须是正整数")
+                    })?,
             ),
         }
     };
@@ -513,6 +623,7 @@ fn parse_rule(rule: &Rule) -> Result<FilterCondition, String> {
 }
 
 fn parse_range<T: Copy + Ord + std::str::FromStr>(
+    lang: crate::i18n::Language,
     value: &str,
     relation: Relation,
     min: T,
@@ -522,12 +633,21 @@ fn parse_range<T: Copy + Ord + std::str::FromStr>(
     let parse = |value: &str| value.trim().parse::<T>().map_err(|_| error.to_owned());
     match relation {
         Relation::Range => {
-            let (start, end) = value
-                .split_once(['-', '–'])
-                .ok_or("请输入范围，例如 64-1500")?;
+            let (start, end) = value.split_once(['-', '–']).ok_or_else(|| {
+                crate::i18n::t(
+                    lang,
+                    "Enter a range, e.g. 64-1500",
+                    "请输入范围，例如 64-1500",
+                )
+            })?;
             let (start, end) = (parse(start)?, parse(end)?);
             if start > end {
-                return Err("起点必须小于或等于终点".into());
+                return Err(crate::i18n::t(
+                    lang,
+                    "Start must be less than or equal to end",
+                    "起点必须小于或等于终点",
+                )
+                .into());
             }
             Ok(start..=end)
         }
@@ -648,65 +768,120 @@ impl Rule {
 }
 
 pub(crate) fn condition_label(condition: &FilterCondition) -> String {
+    condition_label_localized(default_lang(), condition)
+}
+
+pub(crate) fn condition_label_localized(
+    lang: crate::i18n::Language,
+    condition: &FilterCondition,
+) -> String {
     let negated = condition.relation == FilterRelation::IsNot;
-    let prefix = if negated { "排除" } else { "" };
+    let prefix = if negated {
+        crate::i18n::t(lang, "Exclude ", "排除")
+    } else {
+        ""
+    };
     match &condition.predicate {
-        FilterPredicate::Projected(group) => format!("{prefix}{}",group.label()),
-        FilterPredicate::TransportFlow(key) => format!(
-            "{prefix}连接 {} · {} ↔ {} · 段 {} · 接口 {}{}",
-            key.protocol.label(),
-            key.a,
-            key.b,
-            key.section,
-            key.interface,
-            match key.vlan {
-                Some(v) if !v.is_empty()=>format!(" · VLAN {v}"),
-                None=>" · 全部 VLAN".to_owned(),
-                _=>String::new()
+        FilterPredicate::Projected(group) => format!("{prefix}{}", group.label_localized(lang)),
+        FilterPredicate::TransportFlow(key) => {
+            let vlan = match key.vlan {
+                Some(v) if !v.is_empty() => format!(" · VLAN {v}"),
+                None => crate::i18n::t(lang, " · All VLANs", " · 全部 VLAN").to_owned(),
+                _ => String::new(),
+            };
+            if lang.is_en() {
+                format!(
+                    "{prefix}Flow {} · {} ↔ {} · Sec {} · Iface {}{vlan}",
+                    key.protocol.label(),
+                    key.a,
+                    key.b,
+                    key.section,
+                    key.interface
+                )
+            } else {
+                format!(
+                    "{prefix}连接 {} · {} ↔ {} · 段 {} · 接口 {}{vlan}",
+                    key.protocol.label(),
+                    key.a,
+                    key.b,
+                    key.section,
+                    key.interface
+                )
             }
-        ),
-        FilterPredicate::Application(None) => format!("{prefix}归属未知"),
+        }
+        FilterPredicate::Application(None) => {
+            format!("{prefix}{}", crate::i18n::t(lang, "Unattributed", "归属未知"))
+        }
         FilterPredicate::Application(Some(key)) => {
             let kind = if key.effective {
-                "有效进程归属"
+                crate::i18n::t(lang, "Effective Process", "有效进程归属")
             } else {
-                "进程归属"
+                crate::i18n::t(lang, "Process", "进程归属")
             };
-            let name = key.name.as_deref().unwrap_or("名称未知");
-            let pid = key
-                .pid
-                .map_or_else(|| "PID 未知".to_owned(), |pid| format!("PID {pid}"));
+            let name = key
+                .name
+                .as_deref()
+                .unwrap_or(crate::i18n::t(lang, "Unknown Name", "名称未知"));
+            let pid = key.pid.map_or_else(
+                || crate::i18n::t(lang, "PID Unknown", "PID 未知").to_owned(),
+                |pid| format!("PID {pid}"),
+            );
             format!("{prefix}{kind} {name} · {pid}")
         }
         FilterPredicate::Interface { section, interface } => {
-            format!("{prefix}段 {section} · 接口 {interface}")
+            if lang.is_en() {
+                format!("{prefix}Sec {section} · Iface {interface}")
+            } else {
+                format!("{prefix}段 {section} · 接口 {interface}")
+            }
         }
-        FilterPredicate::LinkType(link_type) => format!("{prefix}链路类型 {link_type}"),
-        FilterPredicate::Truncated(true) => format!("{prefix}截断帧"),
-        FilterPredicate::Truncated(false) => format!("{prefix}完整帧"),
-        FilterPredicate::TextContains(text) => match DecodedField::read(text) {
+        FilterPredicate::LinkType(link_type) => {
+            if lang.is_en() {
+                format!("{prefix}LinkType {link_type}")
+            } else {
+                format!("{prefix}链路类型 {link_type}")
+            }
+        }
+        FilterPredicate::Truncated(true) => format!(
+            "{prefix}{}",
+            crate::i18n::t(lang, "Truncated Frame", "截断帧")
+        ),
+        FilterPredicate::Truncated(false) => {
+            format!("{prefix}{}", crate::i18n::t(lang, "Complete Frame", "完整帧"))
+        }
+        FilterPredicate::TextContains(text) => match DecodedField::read_localized(text, lang) {
             Some((kind, name, value)) => {
                 let verb = if condition.relation == FilterRelation::IsNot {
-                    "不等于"
+                    crate::i18n::t(lang, "is not", "不等于")
                 } else {
-                    "等于"
+                    crate::i18n::t(lang, "is", "等于")
                 };
-                format!("{} {verb} {value}", kind.label(&name))
+                format!("{} {verb} {value}", kind.label_localized(&name, lang))
             }
-            None => Rule::from_condition(condition).map_or_else(String::new, |rule| rule.summary()),
+            None => Rule::from_condition(condition)
+                .map_or_else(String::new, |rule| rule.summary_localized(lang)),
         },
         _ => Rule::from_condition(condition)
-            .map(|rule| rule.summary())
-            .unwrap_or_else(|| "只读条件".to_owned()),
+            .map(|rule| rule.summary_localized(lang))
+            .unwrap_or_else(|| crate::i18n::t(lang, "Read-only condition", "只读条件").to_owned()),
     }
 }
 
 /// The readable expression used in an export confirmation and other summaries.
 pub(crate) fn filter_label(filter: &PacketFilterSet) -> String {
+    filter_label_localized(default_lang(), filter)
+}
+
+pub(crate) fn filter_label_localized(
+    lang: crate::i18n::Language,
+    filter: &PacketFilterSet,
+) -> String {
     let groups: Vec<_> = filter.groups().filter(|group| !group.is_empty()).collect();
     if groups.is_empty() {
-        return "无筛选条件".into();
+        return crate::i18n::t(lang, "No filter", "无筛选条件").into();
     }
+    let and_sep = crate::i18n::t(lang, " AND ", " 且 ");
+    let or_sep = crate::i18n::t(lang, " OR ", " 或 ");
     let multiple_groups = groups.len() > 1;
     groups
         .iter()
@@ -717,31 +892,49 @@ pub(crate) fn filter_label(filter: &PacketFilterSet) -> String {
                 .map(|row| {
                     let text = row
                         .iter()
-                        .map(condition_label)
+                        .map(|c| condition_label_localized(lang, c))
                         .collect::<Vec<_>>()
-                        .join(" 且 ");
+                        .join(and_sep);
                     if row.len() > 1 && multiple_rows {
-                        format!("（{text}）")
+                        if lang.is_en() {
+                            format!("({text})")
+                        } else {
+                            format!("（{text}）")
+                        }
                     } else {
                         text
                     }
                 })
                 .collect::<Vec<_>>()
-                .join(" 或 ");
+                .join(or_sep);
             if multiple_groups && multiple_rows {
-                format!("（{text}）")
+                if lang.is_en() {
+                    format!("({text})")
+                } else {
+                    format!("（{text}）")
+                }
             } else {
                 text
             }
         })
         .collect::<Vec<_>>()
-        .join(" 且 ")
+        .join(and_sep)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn compact_condition_label(condition: &FilterCondition) -> String {
+    compact_condition_label_localized(default_lang(), condition)
+}
+
+fn compact_condition_label_localized(
+    lang: crate::i18n::Language,
+    condition: &FilterCondition,
+) -> String {
     let negated = condition.relation == FilterRelation::IsNot;
     let base = match &condition.predicate {
-        FilterPredicate::Protocol(protocol) => theme::protocol_display_label(protocol).into_owned(),
+        FilterPredicate::Protocol(protocol) => {
+            theme::protocol_display_label_localized(lang, protocol).into_owned()
+        }
         FilterPredicate::Address { direction, matcher } => {
             let addr = match matcher {
                 AddressMatcher::Cidr { network, prefix } => format!("{network}/{prefix}"),
@@ -753,8 +946,20 @@ pub(crate) fn compact_condition_label(condition: &FilterCondition) -> String {
                     .join(":"),
             };
             match direction {
-                AddressDirection::Source => format!("源 {addr}"),
-                AddressDirection::Destination => format!("目的 {addr}"),
+                AddressDirection::Source => {
+                    if lang.is_en() {
+                        format!("Src {addr}")
+                    } else {
+                        format!("源 {addr}")
+                    }
+                }
+                AddressDirection::Destination => {
+                    if lang.is_en() {
+                        format!("Dst {addr}")
+                    } else {
+                        format!("目的 {addr}")
+                    }
+                }
                 AddressDirection::Either => addr,
             }
         }
@@ -766,15 +971,31 @@ pub(crate) fn compact_condition_label(condition: &FilterCondition) -> String {
                 format!("{start}-{end}")
             };
             match direction {
-                AddressDirection::Source => format!("源:{r}"),
+                AddressDirection::Source => {
+                    if lang.is_en() {
+                        format!("Src:{r}")
+                    } else {
+                        format!("源:{r}")
+                    }
+                }
                 AddressDirection::Destination => format!(":{r}"),
-                AddressDirection::Either => format!("端口 {r}"),
+                AddressDirection::Either => {
+                    if lang.is_en() {
+                        format!("Port {r}")
+                    } else {
+                        format!("端口 {r}")
+                    }
+                }
             }
         }
         FilterPredicate::ProcessName(name) => name.clone(),
         FilterPredicate::ProcessId(pid) => format!("PID {pid}"),
-        FilterPredicate::Direction(PacketDirection::Inbound) => "入站".to_owned(),
-        FilterPredicate::Direction(PacketDirection::Outbound) => "出站".to_owned(),
+        FilterPredicate::Direction(PacketDirection::Inbound) => {
+            crate::i18n::t(lang, "Inbound", "入站").to_owned()
+        }
+        FilterPredicate::Direction(PacketDirection::Outbound) => {
+            crate::i18n::t(lang, "Outbound", "出站").to_owned()
+        }
         FilterPredicate::Icmpv4(kind) => format!("ICMPv4 {}", kind.type_number()),
         FilterPredicate::CapturedLength(range) => {
             let (start, end) = (*range.start(), *range.end());
@@ -788,53 +1009,102 @@ pub(crate) fn compact_condition_label(condition: &FilterCondition) -> String {
                 format!("{start}-{end}B")
             }
         }
-        FilterPredicate::TextContains(text) => DecodedField::read(text).map_or_else(
-            || text.clone(),
-            |(kind, name, value)| format!("{} {value}", kind.label(&name)),
-        ),
-        FilterPredicate::Projected(group) => group.label(),
+        FilterPredicate::TextContains(text) => DecodedField::read_localized(text, lang)
+            .map_or_else(
+                || text.clone(),
+                |(kind, name, value)| format!("{} {value}", kind.label_localized(&name, lang)),
+            ),
+        FilterPredicate::Projected(group) => group.label_localized(lang),
         FilterPredicate::TransportFlow(key) => {
             format!("{} {} ↔ {}", key.protocol.label(), key.a, key.b)
         }
-        FilterPredicate::Application(None) => "归属未知".to_owned(),
+        FilterPredicate::Application(None) => {
+            crate::i18n::t(lang, "Unattributed", "归属未知").to_owned()
+        }
         FilterPredicate::Application(Some(key)) => match (&key.name, key.pid) {
             (Some(name), Some(pid)) => format!("{name} ({pid})"),
             (Some(name), None) => name.clone(),
             (None, Some(pid)) => format!("PID {pid}"),
-            (None, None) => "进程归属".to_owned(),
+            (None, None) => crate::i18n::t(lang, "Process", "进程归属").to_owned(),
         },
         FilterPredicate::Interface { section, interface } => {
-            format!("接口 {section}:{interface}")
+            if lang.is_en() {
+                format!("Iface {section}:{interface}")
+            } else {
+                format!("接口 {section}:{interface}")
+            }
         }
-        FilterPredicate::LinkType(link_type) => format!("链路 {link_type}"),
-        FilterPredicate::Truncated(true) => "截断帧".to_owned(),
-        FilterPredicate::Truncated(false) => "完整帧".to_owned(),
+        FilterPredicate::LinkType(link_type) => {
+            if lang.is_en() {
+                format!("Link {link_type}")
+            } else {
+                format!("链路 {link_type}")
+            }
+        }
+        FilterPredicate::Truncated(true) => {
+            crate::i18n::t(lang, "Truncated", "截断帧").to_owned()
+        }
+        FilterPredicate::Truncated(false) => {
+            crate::i18n::t(lang, "Complete", "完整帧").to_owned()
+        }
         FilterPredicate::Unknown(field) => match field {
-            UnknownField::Protocol => "协议未知".to_owned(),
-            UnknownField::Icmpv4 => "ICMPv4 未知".to_owned(),
-            UnknownField::Direction => "方向未知".to_owned(),
-            UnknownField::ProcessName => "进程未知".to_owned(),
-            UnknownField::ProcessId => "PID 未知".to_owned(),
+            UnknownField::Protocol => crate::i18n::t(lang, "Protocol unknown", "协议未知").to_owned(),
+            UnknownField::Icmpv4 => crate::i18n::t(lang, "ICMPv4 unknown", "ICMPv4 未知").to_owned(),
+            UnknownField::Direction => {
+                crate::i18n::t(lang, "Direction unknown", "方向未知").to_owned()
+            }
+            UnknownField::ProcessName => {
+                crate::i18n::t(lang, "Process unknown", "进程未知").to_owned()
+            }
+            UnknownField::ProcessId => crate::i18n::t(lang, "PID unknown", "PID 未知").to_owned(),
             UnknownField::Address { direction, kind } => {
                 let kind_str = match kind {
                     AddressKind::Ip => "IP",
                     AddressKind::Mac => "MAC",
                 };
                 match direction {
-                    AddressDirection::Source => format!("源 {kind_str} 未知"),
-                    AddressDirection::Destination => format!("目的 {kind_str} 未知"),
-                    AddressDirection::Either => format!("{kind_str} 未知"),
+                    AddressDirection::Source => {
+                        if lang.is_en() {
+                            format!("Src {kind_str} unknown")
+                        } else {
+                            format!("源 {kind_str} 未知")
+                        }
+                    }
+                    AddressDirection::Destination => {
+                        if lang.is_en() {
+                            format!("Dst {kind_str} unknown")
+                        } else {
+                            format!("目的 {kind_str} 未知")
+                        }
+                    }
+                    AddressDirection::Either => {
+                        if lang.is_en() {
+                            format!("{kind_str} unknown")
+                        } else {
+                            format!("{kind_str} 未知")
+                        }
+                    }
                 }
             }
             UnknownField::Port(direction) => match direction {
-                AddressDirection::Source => "源端口未知".to_owned(),
-                AddressDirection::Destination => "目的端口未知".to_owned(),
-                AddressDirection::Either => "端口未知".to_owned(),
+                AddressDirection::Source => {
+                    crate::i18n::t(lang, "Src port unknown", "源端口未知").to_owned()
+                }
+                AddressDirection::Destination => {
+                    crate::i18n::t(lang, "Dst port unknown", "目的端口未知").to_owned()
+                }
+                AddressDirection::Either => {
+                    crate::i18n::t(lang, "Port unknown", "端口未知").to_owned()
+                }
             },
         },
     };
     if negated {
-        format!("非 {base}")
+        if lang.is_en() {
+            format!("NOT {base}")
+        } else {
+            format!("非 {base}")
+        }
     } else {
         base
     }
@@ -842,23 +1112,30 @@ pub(crate) fn compact_condition_label(condition: &FilterCondition) -> String {
 
 /// Concise filter label without verbose verbs, suitable for custom track names.
 pub fn compact_filter_label(filter: &PacketFilterSet) -> String {
+    compact_filter_label_localized(default_lang(), filter)
+}
+
+pub(crate) fn compact_filter_label_localized(
+    lang: crate::i18n::Language,
+    filter: &PacketFilterSet,
+) -> String {
     let groups: Vec<_> = filter.groups().filter(|group| !group.is_empty()).collect();
     if groups.is_empty() {
-        return "无筛选条件".into();
+        return crate::i18n::t(lang, "No filter", "无筛选条件").into();
     }
     let mut terms: Vec<String> = Vec::new();
     let mut extra: usize = 0;
     for group in &groups {
         if group.len() == 1 {
             for condition in &group[0] {
-                terms.push(compact_condition_label(condition));
+                terms.push(compact_condition_label_localized(lang, condition));
             }
         } else {
             let branches: Vec<String> = group
                 .iter()
                 .map(|row| {
                     row.iter()
-                        .map(compact_condition_label)
+                        .map(|c| compact_condition_label_localized(lang, c))
                         .collect::<Vec<_>>()
                         .join(" · ")
                 })
@@ -872,7 +1149,7 @@ pub fn compact_filter_label(filter: &PacketFilterSet) -> String {
         }
     }
     if terms.is_empty() {
-        return "无筛选条件".into();
+        return crate::i18n::t(lang, "No filter", "无筛选条件").into();
     }
     if terms.len() > 2 {
         extra += terms.len() - 2;
@@ -1075,11 +1352,12 @@ pub(crate) fn show_track_conditions(
     filter: &PacketFilterSet,
     editable: bool,
 ) -> Option<PacketFilterSet> {
+    let lang = crate::i18n::current(ui.ctx());
     let groups: Vec<_> = filter.groups().collect();
     let term_count: usize = groups.iter().flatten().map(Vec::len).sum();
     let mut changed = None;
     ui.label(
-        egui::RichText::new("轨道条件")
+        egui::RichText::new(crate::i18n::t(lang, "Track Conditions", "轨道条件"))
             .strong()
             .size(theme::SECTION_TITLE_SIZE),
     );
@@ -1099,9 +1377,13 @@ pub(crate) fn show_track_conditions(
                         let mut requested = None;
                         if groups.len() > 1 {
                             ui.label(
-                                egui::RichText::new(if index == 0 { "条件" } else { "且" })
-                                    .small()
-                                    .color(theme::MUTED),
+                                egui::RichText::new(if index == 0 {
+                                    crate::i18n::t(lang, "Rule", "条件")
+                                } else {
+                                    crate::i18n::t(lang, "AND", "且")
+                                })
+                                .small()
+                                .color(theme::MUTED),
                             );
                         }
                         if rows.len() > 1 {
@@ -1109,13 +1391,18 @@ pub(crate) fn show_track_conditions(
                         }
                         for (row_index, row) in rows.iter().enumerate() {
                             if row_index > 0 {
-                                ui.label(egui::RichText::new("或").small());
+                                ui.label(
+                                    egui::RichText::new(crate::i18n::t(lang, "OR", "或")).small(),
+                                );
                             }
                             for (term_index, term) in row.iter().enumerate() {
                                 if term_index > 0 {
-                                    ui.label(egui::RichText::new("且").small());
+                                    ui.label(
+                                        egui::RichText::new(crate::i18n::t(lang, "AND", "且"))
+                                            .small(),
+                                    );
                                 }
-                                let label = condition_label(term);
+                                let label = condition_label_localized(lang, term);
                                 let remaining = |ui: &Ui| {
                                     ui.available_rect_before_wrap()
                                         .intersect(ui.clip_rect())
@@ -1147,7 +1434,13 @@ pub(crate) fn show_track_conditions(
                                     })
                                     .inner
                                     .on_hover_text(if supported {
-                                        format!("{label} · 编辑此条件组")
+                                        if lang.is_en() {
+                                            format!("{label} · Edit this condition group")
+                                        } else {
+                                            format!("{label} · 编辑此条件组")
+                                        }
+                                    } else if lang.is_en() {
+                                        format!("{label} · This exact condition is kept read-only")
                                     } else {
                                         format!("{label} · 此精确条件保留原样")
                                     });
@@ -1166,8 +1459,16 @@ pub(crate) fn show_track_conditions(
                                         removable,
                                         theme::compact_button(egui::RichText::new("×").size(12.0)),
                                     )
-                                    .on_disabled_hover_text("保留轨道的最后一个条件或固定归属")
-                                    .on_hover_text("移除此轨道条件")
+                                    .on_disabled_hover_text(crate::i18n::t(
+                                        lang,
+                                        "Keep the last track condition or pinned attribution",
+                                        "保留轨道的最后一个条件或固定归属",
+                                    ))
+                                    .on_hover_text(crate::i18n::t(
+                                        lang,
+                                        "Remove this track condition",
+                                        "移除此轨道条件",
+                                    ))
                                     .clicked()
                                 {
                                     changed = remove_track_filter_term(
@@ -1181,7 +1482,9 @@ pub(crate) fn show_track_conditions(
                         }
                         let edit = ui.add_enabled(
                             supported,
-                            theme::compact_button(egui::RichText::new("编辑").size(12.0)),
+                            theme::compact_button(
+                                egui::RichText::new(crate::i18n::t(lang, "Edit", "编辑")).size(12.0),
+                            ),
                         );
                         let anchor = edit.rect;
                         if let Some(replacement) = editor(
@@ -1196,7 +1499,11 @@ pub(crate) fn show_track_conditions(
                         {
                             let candidate = replace_track_filter_group(filter, index, &replacement);
                             if candidate.as_ref().is_some_and(PacketFilterSet::is_empty) {
-                                ui.weak("轨道至少保留一个条件");
+                                ui.weak(crate::i18n::t(
+                                    lang,
+                                    "A track must keep at least one condition",
+                                    "轨道至少保留一个条件",
+                                ));
                             } else {
                                 changed = candidate;
                             }
@@ -1274,6 +1581,7 @@ fn editor(
     external_anchor: Option<(Rect, bool)>,
     shortcuts: bool,
 ) -> Option<Submission> {
+    let lang = crate::i18n::current(ui.ctx());
     // Some exact scopes and intersections cannot be represented by this editor.
     // Keep the complete expression intact and offer only an explicit clear.
     let locked = !can_edit(applied);
@@ -1281,15 +1589,30 @@ fn editor(
         record_popup_open_flag(ui.ctx(), false);
         if external_anchor.is_none() {
             ui.add_enabled(false, theme::control_button(button_label.to_owned()))
-                .on_disabled_hover_text("此筛选包含只读条件，不能在高级编辑器中修改");
+                .on_disabled_hover_text(crate::i18n::t(
+                    lang,
+                    "This filter contains read-only conditions and cannot be edited here",
+                    "此筛选包含只读条件，不能在高级编辑器中修改",
+                ));
             if name.is_none() {
                 ui.label(
-                    egui::RichText::new(filter_label(applied))
+                    egui::RichText::new(filter_label_localized(lang, applied))
                         .small()
                         .color(theme::MUTED),
                 )
-                .on_hover_text("包含只读条件；清除会移除整个筛选");
-                if ui.add(theme::compact_button("清除筛选")).clicked() {
+                .on_hover_text(crate::i18n::t(
+                    lang,
+                    "Contains read-only conditions; clearing removes the entire filter",
+                    "包含只读条件；清除会移除整个筛选",
+                ));
+                if ui
+                    .add(theme::compact_button(crate::i18n::t(
+                        lang,
+                        "Clear Filter",
+                        "清除筛选",
+                    )))
+                    .clicked()
+                {
                     return Some(Submission {
                         name: None,
                         filter: PacketFilterSet::default(),
@@ -1324,7 +1647,7 @@ fn editor(
                     .corner_radius(ui.visuals().widgets.inactive.corner_radius),
             )
         } else {
-            ui.add(theme::compact_button(button).selected(popup.is_some()))
+            ui.add(theme::compact_button(button).selected(popup_open))
         };
         return_focus = Some(entry.id);
         (entry.rect, entry.clicked(), false)
@@ -1410,7 +1733,7 @@ fn editor(
                     right_pane && !applied.is_empty(),
                     (right_pane && external_anchor.is_some()).then_some(ui.clip_rect()),
                 ) {
-                    PopupAction::Apply => match submit(&draft) {
+                    PopupAction::Apply => match submit_localized(lang, &draft) {
                         Ok(submission) => result = Some(submission),
                         Err(error) => {
                             if let EditorError::Rule { tag, .. } = &error {
@@ -1461,9 +1784,17 @@ fn editor(
     result
 }
 
+#[cfg(test)]
 fn submit(draft: &PopupDraft) -> Result<Submission, EditorError> {
+    submit_localized(crate::i18n::Language::ZhCn, draft)
+}
+
+fn submit_localized(
+    lang: crate::i18n::Language,
+    draft: &PopupDraft,
+) -> Result<Submission, EditorError> {
     let name = draft.name.as_deref().map(str::trim);
-    let filter = compile(&draft.groups)?;
+    let filter = compile(lang, &draft.groups)?;
     if name.is_some() && filter.is_empty() {
         return Err(EditorError::NamedCriteria);
     }
@@ -1498,6 +1829,7 @@ fn remove_condition(
 }
 
 fn applied_chips(ui: &mut Ui, filter: &PacketFilterSet) -> Option<ChipAction> {
+    let lang = crate::i18n::current(ui.ctx());
     let rows = editable_rows(filter)?;
     if rows.is_empty() {
         return None;
@@ -1515,8 +1847,8 @@ fn applied_chips(ui: &mut Ui, filter: &PacketFilterSet) -> Option<ChipAction> {
                         let (edit, remove) = tag(
                             ui,
                             (group, rule),
-                            &condition_label(condition),
-                            tag_join(group, rule),
+                            &condition_label_localized(lang, condition),
+                            tag_join(lang, group, rule),
                             true,
                             false,
                         );
@@ -1528,17 +1860,24 @@ fn applied_chips(ui: &mut Ui, filter: &PacketFilterSet) -> Option<ChipAction> {
                     }
                 });
             }
-            if ui.add(theme::compact_button("清除筛选")).clicked() {
+            if ui
+                .add(theme::compact_button(crate::i18n::t(
+                    lang,
+                    "Clear Filter",
+                    "清除筛选",
+                )))
+                .clicked()
+            {
                 action = Some(ChipAction::Clear);
             }
         });
     action
 }
 
-fn tag_join(group: usize, term: usize) -> Option<&'static str> {
+fn tag_join(lang: crate::i18n::Language, group: usize, term: usize) -> Option<&'static str> {
     match (group, term) {
-        (_, 1..) => Some("且"),
-        (1.., 0) => Some("或"),
+        (_, 1..) => Some(crate::i18n::t(lang, "AND", "且")),
+        (1.., 0) => Some(crate::i18n::t(lang, "OR", "或")),
         (0, 0) => None,
     }
 }
@@ -1604,7 +1943,7 @@ fn tag(
                     } else {
                         ui.add(remove_button)
                     }
-                    .on_hover_text("移除此条件");
+                    .on_hover_text(crate::i18n::tr(ui.ctx(), "Remove condition", "移除此条件"));
                     (response.clicked(), remove.clicked())
                 })
                 .inner
@@ -1856,7 +2195,7 @@ fn draw_groups(ui: &mut Ui, draft: &mut PopupDraft) -> PopupAction {
                         if item.rule.relation.needs_value() && item.rule.value.trim().is_empty() {
                             crate::i18n::t(lang, "New Condition", "新条件").to_owned()
                         } else {
-                            item.rule.summary()
+                            item.rule.summary_localized(lang)
                         };
                     let (edit, remove) = tag(
                         ui,
@@ -2011,7 +2350,7 @@ fn draw_rule(ui: &mut Ui, rule: &mut Rule, focus_text: bool) -> (bool, bool) {
             &dir_options
         };
         let selected_display = if rule.value.is_empty() {
-            rule.field.placeholder(rule.relation)
+            rule.field.placeholder_localized(lang, rule.relation)
         } else if rule.field == Field::Direction {
             match rule.value.as_str() {
                 "入站" | "Inbound" => dir_options[0],
@@ -2034,7 +2373,7 @@ fn draw_rule(ui: &mut Ui, rule: &mut Rule, focus_text: bool) -> (bool, bool) {
         let hint = if rule.field == Field::Text && ui.available_width() < 200.0 {
             crate::i18n::t(lang, "Address, protocol, summary", "地址、协议、摘要")
         } else {
-            rule.field.placeholder(rule.relation)
+            rule.field.placeholder_localized(lang, rule.relation)
         };
         let response = ui.add(
             form_text_edit(&mut rule.value, hint)
@@ -2073,7 +2412,7 @@ fn exclude_checkbox(ui: &mut Ui, rule: &mut Rule) {
     hover_card::show(&response, || {
         let mut inverted = rule.clone();
         inverted.negated = true;
-        let mut text = inverted.summary();
+        let mut text = inverted.summary_localized(lang);
         if rule.field != Field::Text && rule.relation.needs_value() {
             text.push_str(crate::i18n::t(
                 lang,
@@ -3159,6 +3498,48 @@ mod tests {
         assert!(
             view.applied.is_empty(),
             "IME Enter must not submit filter popup"
+        );
+    }
+
+    #[test]
+    fn localized_condition_and_filter_labels_translate_projected_and_decoded_fields() {
+        use crate::i18n::Language;
+        use protocol_analyzer_paged_history::membership::Group;
+
+        let sni = FilterCondition {
+            relation: FilterRelation::Is,
+            predicate: DecodedField::TlsSni.predicate("TLS SNI", "api.github.com"),
+        };
+        assert_eq!(
+            condition_label_localized(Language::En, &sni),
+            "Server Name (TLS SNI) is api.github.com"
+        );
+        assert_eq!(
+            condition_label_localized(Language::ZhCn, &sni),
+            "服务器名称（TLS SNI） 等于 api.github.com"
+        );
+
+        let proj = FilterCondition {
+            relation: FilterRelation::IsNot,
+            predicate: FilterPredicate::Projected(Group::Application("Safari".into())),
+        };
+        assert_eq!(
+            condition_label_localized(Language::En, &proj),
+            "Exclude App Safari"
+        );
+        assert_eq!(
+            condition_label_localized(Language::ZhCn, &proj),
+            "排除应用 Safari"
+        );
+
+        let set = PacketFilterSet::from_rows(vec![vec![sni, proj]]).unwrap();
+        assert_eq!(
+            compact_filter_label_localized(Language::En, &set),
+            "Server Name (TLS SNI) api.github.com · NOT App Safari"
+        );
+        assert_eq!(
+            compact_filter_label_localized(Language::ZhCn, &set),
+            "服务器名称（TLS SNI） api.github.com · 非 应用 Safari"
         );
     }
 }

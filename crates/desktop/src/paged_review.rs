@@ -13,6 +13,24 @@ const LOCAL_LIVE_REFRESH_MAX: Duration = Duration::from_millis(2000);
 const REMOTE_LIVE_REFRESH: Duration = Duration::from_millis(700);
 const REMOTE_LIVE_REFRESH_MAX: Duration = Duration::from_millis(4000);
 const NOTICE_DELAY: Duration = Duration::from_millis(450);
+const MAX_TRANSIENT_RETRIES: u8 = 6;
+const TRANSIENT_RETRY_BASE_MS: u64 = 80;
+
+fn is_benign_review_cancel(error: &str) -> bool {
+    error.contains("视窗查询已取消")
+        || error.contains("query cancelled")
+        || error.contains("query canceled")
+        || error.contains("SQLite 9")
+        || error.contains("interrupted")
+}
+
+fn is_transient_review_busy(error: &str) -> bool {
+    error.contains("SQLite 5")
+        || error.contains("SQLite 6")
+        || error.contains("database is locked")
+        || error.contains("database table is locked")
+        || error.contains("database is busy")
+}
 
 fn live_left_step_ns(span_ns: u64, remote: bool) -> i128 {
     const SEC: u64 = 1_000_000_000;
@@ -100,6 +118,8 @@ pub(super) struct State {
     error_key: Option<Key>,
     positions: [u32; 3],
     next_refresh: Option<Instant>,
+    retry_after: Option<Instant>,
+    transient_retries: u8,
     whole: bool,
     frozen: bool,
     hover_frozen: bool,
@@ -115,6 +135,8 @@ impl State {
         self.running = None;
         self.scan_started = None;
         self.next_refresh = None;
+        self.retry_after = None;
+        self.transient_retries = 0;
         self.updating.clear();
         self.worker.shutdown();
         self.pinned = None;
@@ -150,6 +172,8 @@ impl State {
         self.error_key = None;
         self.positions = [0; 3];
         self.next_refresh = None;
+        self.retry_after = None;
+        self.transient_retries = 0;
         self.frozen = false;
         self.hover_frozen = false;
         self.list_rect = None;
@@ -160,11 +184,15 @@ impl State {
         if self.error.is_some() && self.error_key.as_ref() != Some(key) {
             self.error = None;
             self.error_key = None;
+            self.retry_after = None;
+            self.transient_retries = 0;
         }
     }
     fn record_error(&mut self, key: Option<Key>, error: String) {
         self.running = None;
         self.scan_started = None;
+        self.retry_after = None;
+        self.transient_retries = 0;
         self.updating.clear();
         self.hover_frozen = false;
         self.list_rect = None;
@@ -206,6 +234,28 @@ impl State {
             }
         }
     }
+    fn handle_worker_error(
+        &mut self,
+        ctx: &egui::Context,
+        now: Instant,
+        error: String,
+    ) -> Result<(), String> {
+        if is_benign_review_cancel(&error) {
+            let delay = Duration::from_millis(TRANSIENT_RETRY_BASE_MS);
+            self.retry_after = Some(now + delay);
+            ctx.request_repaint_after(delay);
+            return Ok(());
+        }
+        if is_transient_review_busy(&error) && self.transient_retries < MAX_TRANSIENT_RETRIES {
+            self.transient_retries = self.transient_retries.saturating_add(1);
+            let delay =
+                Duration::from_millis(TRANSIENT_RETRY_BASE_MS * u64::from(self.transient_retries));
+            self.retry_after = Some(now + delay);
+            ctx.request_repaint_after(delay);
+            return Ok(());
+        }
+        Err(error)
+    }
     fn advance(
         &mut self,
         ctx: &egui::Context,
@@ -239,30 +289,43 @@ impl State {
                 let Some(reply) = ticket.poll() else {
                     return Ok(());
                 };
-                let result = reply?;
-                if result.view != view {
-                    return Err("分析页与请求不符".into());
-                }
-                if self
-                    .key
-                    .as_ref()
-                    .is_some_and(|k| result.coverage.checked == k.scope.through_id)
-                {
-                    if let Some(started) = self.scan_started.take() {
-                        self.last_scan_duration = now.saturating_duration_since(started);
+                match reply {
+                    Ok(result) => {
+                        if result.view != view {
+                            self.running = None;
+                            return Err("分析页与请求不符".into());
+                        }
+                        self.transient_retries = 0;
+                        self.retry_after = None;
+                        if self
+                            .key
+                            .as_ref()
+                            .is_some_and(|k| result.coverage.checked == k.scope.through_id)
+                        {
+                            if let Some(started) = self.scan_started.take() {
+                                self.last_scan_duration = now.saturating_duration_since(started);
+                            }
+                            self.next_refresh = Some(
+                                now + adaptive_refresh_interval(
+                                    self.last_scan_duration,
+                                    provider.is_remote_indexed(),
+                                ),
+                            );
+                            if !self.hover_frozen {
+                                self.previous = None;
+                            }
+                            self.updating.clear();
+                        }
+                        self.page = Some(result);
                     }
-                    self.next_refresh = Some(
-                        now + adaptive_refresh_interval(
-                            self.last_scan_duration,
-                            provider.is_remote_indexed(),
-                        ),
-                    );
-                    if !self.hover_frozen {
-                        self.previous = None;
+                    Err(error) => {
+                        self.running = None;
+                        return self.handle_worker_error(ctx, now, error);
                     }
-                    self.updating.clear();
                 }
-                self.page = Some(result);
+            } else {
+                self.transient_retries = 0;
+                self.retry_after = None;
             }
             self.running = None;
         }
@@ -295,6 +358,13 @@ impl State {
             self.previous = self.key.take().zip(self.page.take());
             self.pinned = None;
             self.updating.restart(now);
+        }
+        if let Some(due) = self.retry_after {
+            if due > now {
+                ctx.request_repaint_after(due - now);
+                return Ok(());
+            }
+            self.retry_after = None;
         }
         // Partial scans, tab switches and frozen pages all read the same
         // prefix. Only an explicit reset or a completed live refresh repins it.
@@ -675,6 +745,68 @@ mod tests {
         assert!(
             state.displayed(page1).is_none(),
             "stale page 0 rows must not display under page 1 while page 1 loads"
+        );
+    }
+
+    #[test]
+    fn benign_cancel_is_ignored_and_transient_busy_respects_retry_cap() {
+        let ctx = egui::Context::default();
+        let now = Instant::now();
+        let mut state = State::default();
+
+        // 1. Benign cancel never latches an error or consumes the busy retry budget.
+        for cancel in [
+            "视窗查询已取消",
+            "SQLite 9: interrupted",
+            "query interrupted",
+            "query cancelled",
+        ] {
+            assert!(is_benign_review_cancel(cancel));
+            assert!(state.handle_worker_error(&ctx, now, cancel.into()).is_ok());
+            assert!(state.error.is_none());
+            assert_eq!(state.transient_retries, 0);
+            assert!(state.retry_after.is_some());
+        }
+
+        // 2. Transient SQLITE_BUSY / SQLITE_LOCKED retries up to MAX_TRANSIENT_RETRIES
+        //    with increasing backoff before surfacing the error.
+        for busy in [
+            "SQLite 5: database is locked",
+            "SQLite 6: database table is locked",
+            "database is locked",
+            "database is busy",
+        ] {
+            assert!(is_transient_review_busy(busy));
+        }
+        assert!(!is_transient_review_busy("SQLite 1: no such table"));
+
+        for attempt in 1..=MAX_TRANSIENT_RETRIES {
+            assert!(state
+                .handle_worker_error(&ctx, now, "SQLite 5: database is locked".into())
+                .is_ok());
+            assert_eq!(state.transient_retries, attempt);
+            let expected_delay =
+                Duration::from_millis(TRANSIENT_RETRY_BASE_MS * u64::from(attempt));
+            assert_eq!(state.retry_after, Some(now + expected_delay));
+        }
+        // Exhausting the cap surfaces the error so review_view can latch record_error.
+        let exhausted =
+            state.handle_worker_error(&ctx, now, "SQLite 5: database is locked".into());
+        assert_eq!(
+            exhausted.as_ref().map_err(String::as_str),
+            Err("SQLite 5: database is locked")
+        );
+
+        // Non-transient error surfaces immediately even with a fresh retry budget.
+        state.retain_previous_and_restart(now);
+        assert_eq!(state.transient_retries, 0);
+        assert!(state.retry_after.is_none());
+        assert_eq!(
+            state
+                .handle_worker_error(&ctx, now, "SQLite 1: no such table".into())
+                .as_ref()
+                .map_err(String::as_str),
+            Err("SQLite 1: no such table")
         );
     }
 }

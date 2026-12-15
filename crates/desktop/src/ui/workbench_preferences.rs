@@ -150,8 +150,13 @@ impl SavedRule {
 pub fn looks_like_filter_name(name: &str, filter: &PacketFilterSet) -> bool {
     let trimmed = name.trim();
     trimmed.is_empty()
-        || trimmed == crate::packet_filter_ui::filter_label(filter)
-        || trimmed == crate::packet_filter_ui::compact_filter_label(filter)
+        || [crate::i18n::Language::En, crate::i18n::Language::ZhCn]
+            .into_iter()
+            .any(|lang| {
+                trimmed == crate::packet_filter_ui::filter_label_localized(lang, filter)
+                    || trimmed
+                        == crate::packet_filter_ui::compact_filter_label_localized(lang, filter)
+            })
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkbenchPreferences {
@@ -923,6 +928,17 @@ mod tests {
         ));
         assert!(looks_like_filter_name(
             &crate::packet_filter_ui::compact_filter_label(&tcp),
+            &tcp
+        ));
+        assert!(looks_like_filter_name(
+            &crate::packet_filter_ui::filter_label_localized(crate::i18n::Language::En, &tcp),
+            &tcp
+        ));
+        assert!(looks_like_filter_name(
+            &crate::packet_filter_ui::compact_filter_label_localized(
+                crate::i18n::Language::En,
+                &tcp
+            ),
             &tcp
         ));
         assert!(!looks_like_filter_name("自定义业务轨", &tcp));

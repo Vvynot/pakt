@@ -2235,10 +2235,10 @@ fn walk_link(
         DLT_RAW => (
             parent,
             0usize,
-            data.first().map(|b| match b >> 4 {
-                4 => ETH_IPV4,
-                6 => ETH_IPV6,
-                _ => 0,
+            data.first().and_then(|b| match b >> 4 {
+                4 => Some(ETH_IPV4),
+                6 => Some(ETH_IPV6),
+                _ => None,
             }),
         ),
         DLT_NULL | DLT_LOOP => {
@@ -6178,5 +6178,15 @@ mod tests {
         assert_eq!(protocol_kind(&sll_proto), ProtocolKind::LinkType);
         assert_eq!(sll_kind, ProtocolKind::LinkType);
         assert!(sll_layers.iter().any(|l| l.protocol == ProtocolKind::Vlan));
+    }
+
+    #[test]
+    fn dlt_raw_unknown_ip_version_classifies_as_malformed() {
+        for frame in [&[][..], &[0x00; 20][..], &[0x35; 20][..], &[0x55; 20][..], &[0xf0; 20][..]] {
+            let (proto, _, fields) = decode(DLT_RAW, frame);
+            let (kind, _, _) = protocol_metadata(DLT_RAW, frame, &fields);
+            assert_eq!(protocol_kind(&proto), ProtocolKind::Malformed);
+            assert_eq!(kind, ProtocolKind::Malformed);
+        }
     }
 }

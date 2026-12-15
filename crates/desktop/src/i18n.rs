@@ -15,31 +15,49 @@ impl Language {
     }
 }
 
+#[cfg(not(test))]
+static CURRENT_LANGUAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(test)]
 fn lang_key() -> egui::Id {
     egui::Id::new("pakt-ui-language")
 }
 
 pub fn set(ctx: &egui::Context, language: Language) {
-    ctx.data_mut(|d| d.insert_temp(lang_key(), language));
+    #[cfg(test)]
+    {
+        ctx.data_mut(|d| d.insert_temp(lang_key(), language));
+    }
+    #[cfg(not(test))]
+    {
+        let _ = ctx;
+        let encoded = match language {
+            Language::En => 0,
+            Language::ZhCn => 1,
+        };
+        CURRENT_LANGUAGE.store(encoded, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 pub fn current(ctx: &egui::Context) -> Language {
-    ctx.data(|d| d.get_temp::<Language>(lang_key()))
-        .unwrap_or_else(|| {
-            // Production always defaults to English (`Language::En`).
-            // Legacy headless unit tests that construct `egui::Context::default()` without
-            // running `presentation::load` / `i18n::set` preserve their Chinese assertions;
-            // real app startup (`Analyzer::new` / `presentation::load`) always installs
-            // `presentation::Settings::default().language` (`Language::En`).
-            #[cfg(test)]
-            {
-                Language::ZhCn
-            }
-            #[cfg(not(test))]
-            {
-                Language::En
-            }
-        })
+    #[cfg(test)]
+    {
+        // Legacy headless unit tests that construct `egui::Context::default()` without
+        // running `presentation::load` / `i18n::set` preserve their Chinese assertions;
+        // storing per-Context in tests also keeps parallel tests isolated and lets
+        // AccessKit-enabled tests catch any accidental `i18n::current(ui.ctx())`
+        // inside a `widget_info` closure.
+        ctx.data(|d| d.get_temp::<Language>(lang_key()))
+            .unwrap_or(Language::ZhCn)
+    }
+    #[cfg(not(test))]
+    {
+        let _ = ctx;
+        match CURRENT_LANGUAGE.load(std::sync::atomic::Ordering::Relaxed) {
+            1 => Language::ZhCn,
+            _ => Language::En,
+        }
+    }
 }
 
 #[inline]

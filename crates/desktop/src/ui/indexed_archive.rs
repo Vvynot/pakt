@@ -59,18 +59,39 @@ struct WorkbenchExport {
     end: Option<ExportBound>,
     receiver: Option<mpsc::Receiver<Result<String, String>>>,
     outcome: Option<Result<String, String>>,
+    lang: crate::i18n::Language,
 }
 
 impl WorkbenchExport {
+    #[cfg(test)]
     fn range(&self) -> Result<source::IndexedTimeRange, &'static str> {
+        self.range_localized(crate::i18n::Language::ZhCn)
+    }
+
+    fn range_localized(
+        &self,
+        lang: crate::i18n::Language,
+    ) -> Result<source::IndexedTimeRange, &'static str> {
         let (Some(start), Some(end)) = (self.start, self.end) else {
-            return Err("请从报文预览设置起点和终点。");
+            return Err(crate::i18n::t(
+                lang,
+                "Set both start and end bounds from the packet preview.",
+                "请从报文预览设置起点和终点。",
+            ));
         };
         if start.section != end.section {
-            return Err("起点和终点必须属于同一采集段。");
+            return Err(crate::i18n::t(
+                lang,
+                "Start and end bounds must belong to the same capture section.",
+                "起点和终点必须属于同一采集段。",
+            ));
         }
         if start.timestamp_ns >= end.timestamp_ns {
-            return Err("终点时间须晚于起点。");
+            return Err(crate::i18n::t(
+                lang,
+                "End timestamp must be later than start.",
+                "终点时间须晚于起点。",
+            ));
         }
         Ok(source::IndexedTimeRange {
             section: start.section,
@@ -117,10 +138,11 @@ struct ArchiveReader {
     commands: mpsc::SyncSender<ReadCommand>,
     active: Option<ActiveRead>,
     pending: Option<(ReadRequest, egui::Context)>,
+    lang: crate::i18n::Language,
 }
 
 impl ArchiveReader {
-    fn spawn(recording: Arc<source::IndexedRecording>) -> std::io::Result<Self> {
+    fn spawn(recording: Arc<source::IndexedRecording>, lang: crate::i18n::Language) -> std::io::Result<Self> {
         let (commands, receive) = mpsc::sync_channel::<ReadCommand>(1);
         std::thread::Builder::new()
             .name("read-indexed-archive".into())
@@ -149,10 +171,12 @@ impl ArchiveReader {
             commands,
             active: None,
             pending: None,
+            lang,
         })
     }
 
     fn request(&mut self, request: ReadRequest, ctx: egui::Context) -> Result<(), String> {
+        self.lang = crate::i18n::current(&ctx);
         if let Some(active) = &self.active {
             active.cancel.store(true, Ordering::Relaxed);
             self.pending = Some((request, ctx));
@@ -167,7 +191,7 @@ impl ArchiveReader {
                 cancel: Arc::clone(&cancel),
                 wake: ctx,
             })
-            .map_err(|_| "索引读取已中断。")?;
+            .map_err(|_| crate::i18n::t(self.lang, "Index read interrupted.", "索引读取已中断。"))?;
         self.active = Some(ActiveRead {
             request,
             result,
@@ -181,7 +205,9 @@ impl ArchiveReader {
         let result = match active.result.try_recv() {
             Ok(result) => result,
             Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => Err("索引读取已中断。".into()),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err(crate::i18n::t(self.lang, "Index read interrupted.", "索引读取已中断。").into())
+            }
         };
         let request = active.request;
         self.active = None;
@@ -324,11 +350,17 @@ impl IndexedArchive {
     }
 
     fn request(&mut self, request: ReadRequest, ctx: &egui::Context) -> Result<(), String> {
+        let lang = crate::i18n::current(ctx);
         if self.reader.is_none() {
-            self.reader = Some(
-                ArchiveReader::spawn(self.recording.clone())
-                    .map_err(|error| format!("无法启动读取任务：{error}"))?,
-            );
+            self.reader = Some(ArchiveReader::spawn(self.recording.clone(), lang).map_err(
+                |error| {
+                    if lang.is_en() {
+                        format!("Unable to start reader task: {error}")
+                    } else {
+                        format!("无法启动读取任务：{error}")
+                    }
+                },
+            )?);
         }
         self.reader.as_mut().unwrap().request(request, ctx.clone())
     }
@@ -382,6 +414,7 @@ impl IndexedArchive {
         if self.page.is_none() && self.requested().is_none() && self.page_error.is_none() {
             self.request_page_only(0, ctx);
         }
+        let lang = crate::i18n::current(ctx);
         let mut action = ArchiveAction::Keep;
         let can_export = self.capture_scope() == Some(source::SavedCapture::DeliveredSession);
         let exporting = self.export.receiver.is_some();
@@ -393,7 +426,7 @@ impl IndexedArchive {
                     .inner_margin(egui::Margin::symmetric(10, 8)),
             )
             .show(ctx, |ui| {
-                theme::section_title(ui, "报文预览");
+                theme::section_title(ui, crate::i18n::t(lang, "Packet Preview", "报文预览"));
                 ui.add_space(6.0);
                 theme::surfaces::grouped_card(ui, None, |ui| {
                     self.show_bounds(ui);
@@ -411,19 +444,31 @@ impl IndexedArchive {
                 ui.horizontal_wrapped(|ui| {
                     theme::control_row(ui);
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    theme::section_title(ui, &format!("实收报文索引 · {} 条", self.len()));
+                    let heading = if lang.is_en() {
+                        format!("Captured Packet Index · {} frames", self.len())
+                    } else {
+                        format!("实收报文索引 · {} 条", self.len())
+                    };
+                    theme::section_title(ui, &heading);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .add_enabled(!exporting, theme::control_button("退出索引工作台"))
+                            .add_enabled(
+                                !exporting,
+                                theme::control_button(crate::i18n::t(
+                                    lang,
+                                    "Exit Index Workbench",
+                                    "退出索引工作台",
+                                )),
+                            )
                             .clicked()
                         {
                             action = ArchiveAction::Close;
                         }
                         if let Some(scope) = self.capture_scope() {
                             let label = if scope == source::SavedCapture::AuthoritativePcapng {
-                                "打开完整抓包"
+                                crate::i18n::t(lang, "Open Full Capture", "打开完整抓包")
                             } else {
-                                "打开已保存抓包"
+                                crate::i18n::t(lang, "Open Saved Capture", "打开已保存抓包")
                             };
                             if theme::prominent_action(
                                 ui,
@@ -466,9 +511,9 @@ impl IndexedArchive {
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new(if range.is_some() && offset == 0 {
-                            "正在查找时段报文…"
+                            crate::i18n::t(lang, "Searching packets in range…", "正在查找时段报文…")
                         } else {
-                            "正在读取索引…"
+                            crate::i18n::t(lang, "Reading index…", "正在读取索引…")
                         })
                         .size(theme::CAPTION_TEXT_SIZE)
                         .color(theme::MUTED),
@@ -491,7 +536,14 @@ impl IndexedArchive {
                             theme::controls::compact_row(ui);
                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                             if ui
-                                .add_enabled(page.offset > 0, theme::compact_button("上一页"))
+                                .add_enabled(
+                                    page.offset > 0,
+                                    theme::compact_button(crate::i18n::t(
+                                        lang,
+                                        "Previous",
+                                        "上一页",
+                                    )),
+                                )
                                 .clicked()
                             {
                                 next_offset =
@@ -500,25 +552,40 @@ impl IndexedArchive {
                             if ui
                                 .add_enabled(
                                     page.offset.saturating_add(page.rows.len()) < page.total,
-                                    theme::compact_button("下一页"),
+                                    theme::compact_button(crate::i18n::t(lang, "Next", "下一页")),
                                 )
                                 .clicked()
                             {
                                 next_offset = Some(page.offset + source::INDEX_PAGE_ROWS);
                             }
-                            ui.label(
-                                egui::RichText::new(if self.range.is_some() {
-                                    format!("实收顺序 · 时段内 {} 条", page.total)
+                            let order_text = if self.range.is_some() {
+                                if lang.is_en() {
+                                    format!("Capture order · {} in range", page.total)
                                 } else {
-                                    format!("实收顺序 · 共 {} 条", page.total)
-                                })
-                                .font(numeric_font(ui, theme::CAPTION_TEXT_SIZE))
-                                .color(theme::MUTED),
+                                    format!("实收顺序 · 时段内 {} 条", page.total)
+                                }
+                            } else if lang.is_en() {
+                                format!("Capture order · {} total", page.total)
+                            } else {
+                                format!("实收顺序 · 共 {} 条", page.total)
+                            };
+                            ui.label(
+                                egui::RichText::new(order_text)
+                                    .font(numeric_font(ui, theme::CAPTION_TEXT_SIZE))
+                                    .color(theme::MUTED),
                             );
                         });
                         hairline_divider(ui);
                         if self.range.is_some() && page.total == 0 {
-                            theme::surfaces::empty_state(ui, "时段内没有匹配报文。", None);
+                            theme::surfaces::empty_state(
+                                ui,
+                                crate::i18n::t(
+                                    lang,
+                                    "No matching packets in this range.",
+                                    "时段内没有匹配报文。",
+                                ),
+                                None,
+                            );
                         }
                         let mut scroll =
                             egui::ScrollArea::vertical().id_salt("indexed-workbench-rows");
@@ -534,17 +601,33 @@ impl IndexedArchive {
                                 for row in &page.rows[visible] {
                                     let clock =
                                         capture_clock::format_local(row.timestamp_ns, 9, true)
-                                            .unwrap_or_else(|| "采集时间未知".to_owned());
+                                            .unwrap_or_else(|| {
+                                                crate::i18n::t(
+                                                    lang,
+                                                    "Capture time unknown",
+                                                    "采集时间未知",
+                                                )
+                                                .to_owned()
+                                            });
                                     let selected = self
                                         .frame
                                         .as_ref()
                                         .is_some_and(|frame| frame.number == row.id + 1);
-                                    let label = format!(
-                                        "#{} · 段 {} · {} 字节 · {clock}",
-                                        row.id + 1,
-                                        row.section,
-                                        row.captured_len
-                                    );
+                                    let label = if lang.is_en() {
+                                        format!(
+                                            "#{} · Sec {} · {} B · {clock}",
+                                            row.id + 1,
+                                            row.section,
+                                            row.captured_len
+                                        )
+                                    } else {
+                                        format!(
+                                            "#{} · 段 {} · {} 字节 · {clock}",
+                                            row.id + 1,
+                                            row.section,
+                                            row.captured_len
+                                        )
+                                    };
                                     let (rect, response) = ui.allocate_exact_size(
                                         egui::vec2(
                                             ui.available_width().max(1.0),
@@ -607,6 +690,7 @@ impl IndexedArchive {
     }
 
     fn show_bounds(&mut self, ui: &mut egui::Ui) {
+        let lang = crate::i18n::current(ui.ctx());
         let candidate = self.frame.as_ref().and_then(|frame| {
             Some(ExportBound {
                 number: frame.number,
@@ -620,14 +704,34 @@ impl IndexedArchive {
         ui.horizontal_wrapped(|ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             for (label, bound, other) in [
-                ("设为起点", &mut self.export.start, end),
-                ("设为终点", &mut self.export.end, start),
+                (
+                    crate::i18n::t(lang, "Set Start", "设为起点"),
+                    &mut self.export.start,
+                    end,
+                ),
+                (
+                    crate::i18n::t(lang, "Set End", "设为终点"),
+                    &mut self.export.end,
+                    start,
+                ),
             ] {
                 let disabled = match candidate {
-                    _ if busy => Some("正在导出实收报文。"),
-                    None => Some("请选择一条采集时间已知的报文。"),
+                    _ if busy => Some(crate::i18n::t(
+                        lang,
+                        "Exporting captured packets.",
+                        "正在导出实收报文。",
+                    )),
+                    None => Some(crate::i18n::t(
+                        lang,
+                        "Select a packet with a known capture timestamp.",
+                        "请选择一条采集时间已知的报文。",
+                    )),
                     Some(value) if other.is_some_and(|other| other.section != value.section) => {
-                        Some("请选择同一采集段的报文，或清除当前边界。")
+                        Some(crate::i18n::t(
+                            lang,
+                            "Select a packet in the same section, or clear bounds.",
+                            "请选择同一采集段的报文，或清除当前边界。",
+                        ))
                     }
                     _ => None,
                 };
@@ -652,27 +756,37 @@ impl IndexedArchive {
         can_export: bool,
         ctx: &egui::Context,
     ) -> bool {
+        let lang = crate::i18n::current(ctx);
         theme::surfaces::grouped_card(ui, None, |ui| {
             ui.label(
-                egui::RichText::new("时段 · 左闭右开 · 本地时间")
-                    .size(theme::CAPTION_TEXT_SIZE)
-                    .color(theme::INK)
-                    .strong(),
+                egui::RichText::new(crate::i18n::t(
+                    lang,
+                    "Time Range · Half-Open [start, end) · Local Time",
+                    "时段 · 左闭右开 · 本地时间",
+                ))
+                .size(theme::CAPTION_TEXT_SIZE)
+                .color(theme::INK)
+                .strong(),
             );
             ui.add_space(2.0);
             ui.horizontal_wrapped(|ui| {
                 let font = numeric_font(ui, 12.0);
-                for (label, bound) in [("起点", self.export.start), ("终点", self.export.end)] {
+                for (label, bound) in [
+                    (crate::i18n::t(lang, "Start", "起点"), self.export.start),
+                    (crate::i18n::t(lang, "End", "终点"), self.export.end),
+                ] {
                     if let Some(bound) = bound {
                         let time = capture_clock::format_local(Some(bound.timestamp_ns), 9, true)
                             .unwrap_or_else(|| format!("Unix {} ns", bound.timestamp_ns));
+                        let bound_text = if lang.is_en() {
+                            format!("{label} #{} · Sec {} · {time}", bound.number, bound.section)
+                        } else {
+                            format!("{label} #{} · 段 {} · {time}", bound.number, bound.section)
+                        };
                         ui.label(
-                            egui::RichText::new(format!(
-                                "{label} #{} · 段 {} · {time}",
-                                bound.number, bound.section
-                            ))
-                            .font(font.clone())
-                            .color(theme::INK),
+                            egui::RichText::new(bound_text)
+                                .font(font.clone())
+                                .color(theme::INK),
                         );
                     } else {
                         ui.label(
@@ -684,7 +798,7 @@ impl IndexedArchive {
                 }
             });
             ui.add_space(4.0);
-            let range = self.export.range();
+            let range = self.export.range_localized(lang);
             let busy = self.export.receiver.is_some();
             let has_bounds = self.export.start.is_some() || self.export.end.is_some();
             let clicked = ui
@@ -695,7 +809,7 @@ impl IndexedArchive {
                         range.is_ok_and(|range| {
                             Some(range) != self.range || self.page_error.is_some()
                         }),
-                        theme::compact_button("查看时段"),
+                        theme::compact_button(crate::i18n::t(lang, "View Range", "查看时段")),
                     );
                     match range {
                         Ok(range) if view.clicked() => {
@@ -708,7 +822,13 @@ impl IndexedArchive {
                         _ => {}
                     }
                     if self.range.is_some()
-                        && ui.add(crate::theme::compact_button("查看全部")).clicked()
+                        && ui
+                            .add(crate::theme::compact_button(crate::i18n::t(
+                                lang,
+                                "View All",
+                                "查看全部",
+                            )))
+                            .clicked()
                     {
                         self.range = None;
                         self.request_page(0, ctx);
@@ -717,7 +837,11 @@ impl IndexedArchive {
                     if can_export {
                         let export = ui.add_enabled(
                             !busy && range.is_ok(),
-                            theme::compact_button("导出 PCAPNG…"),
+                            theme::compact_button(crate::i18n::t(
+                                lang,
+                                "Export PCAPNG…",
+                                "导出 PCAPNG…",
+                            )),
                         );
                         export_clicked = export.clicked();
                         if let Err(reason) = range {
@@ -727,7 +851,11 @@ impl IndexedArchive {
                     if ui
                         .add_enabled(
                             !busy && has_bounds,
-                            crate::theme::compact_button("清除边界"),
+                            crate::theme::compact_button(crate::i18n::t(
+                                lang,
+                                "Clear Bounds",
+                                "清除边界",
+                            )),
                         )
                         .clicked()
                     {
@@ -747,23 +875,37 @@ impl IndexedArchive {
                         .unwrap_or_else(|| format!("Unix {time} ns"))
                 };
                 ui.add_space(2.0);
-                ui.label(
-                    egui::RichText::new(format!(
+                let viewing_text = if lang.is_en() {
+                    format!(
+                        "Viewing · Sec {} · {} – {}",
+                        active.section,
+                        clock(active.start_ns),
+                        clock(active.end_ns),
+                    )
+                } else {
+                    format!(
                         "当前查看 · 段 {} · {} – {}",
                         active.section,
                         clock(active.start_ns),
                         clock(active.end_ns),
-                    ))
-                    .font(numeric_font(ui, 12.0))
-                    .color(theme::MUTED),
+                    )
+                };
+                ui.label(
+                    egui::RichText::new(viewing_text)
+                        .font(numeric_font(ui, 12.0))
+                        .color(theme::MUTED),
                 );
             }
             if busy {
                 ui.add_space(2.0);
                 ui.label(
-                    egui::RichText::new("正在导出实收报文…")
-                        .size(theme::CAPTION_TEXT_SIZE)
-                        .color(theme::MUTED),
+                    egui::RichText::new(crate::i18n::t(
+                        lang,
+                        "Exporting captured packets…",
+                        "正在导出实收报文…",
+                    ))
+                    .size(theme::CAPTION_TEXT_SIZE)
+                    .color(theme::MUTED),
                 );
             } else if let Err(reason) = range {
                 if self.export.start.is_some() && self.export.end.is_some() {
@@ -792,19 +934,25 @@ impl IndexedArchive {
     }
 
     fn start_range_export(&mut self, destination: PathBuf, ctx: &egui::Context) {
+        let lang = crate::i18n::current(ctx);
         if self.capture_scope() != Some(source::SavedCapture::DeliveredSession)
             || self.export.receiver.is_some()
         {
             return;
         }
-        let Ok(range) = self.export.range() else {
+        let Ok(range) = self.export.range_localized(lang) else {
             return;
         };
         let destination = match destination.extension() {
             None => destination.with_extension("pcapng"),
             Some(extension) if extension.eq_ignore_ascii_case("pcapng") => destination,
             Some(_) => {
-                self.export.outcome = Some(Err("请选择 .pcapng 文件名。".into()));
+                self.export.outcome = Some(Err(crate::i18n::t(
+                    lang,
+                    "Please choose a .pcapng filename.",
+                    "请选择 .pcapng 文件名。",
+                )
+                .into()));
                 return;
             }
         };
@@ -812,19 +960,36 @@ impl IndexedArchive {
         let wake = ctx.clone();
         let (send, receive) = mpsc::sync_channel(1);
         self.export.outcome = None;
+        self.export.lang = lang;
         match std::thread::Builder::new()
             .name("export-indexed-range".into())
             .spawn(move || {
                 let result = recording
                     .export_time_range_new(&destination, range)
-                    .map(|count| format!("已导出 {count} 条实收报文至 {}", destination.display()))
-                    .map_err(|error| format!("无法导出时段：{error}"));
+                    .map(|count| {
+                        if lang.is_en() {
+                            format!("Exported {count} packets to {}", destination.display())
+                        } else {
+                            format!("已导出 {count} 条实收报文至 {}", destination.display())
+                        }
+                    })
+                    .map_err(|error| {
+                        if lang.is_en() {
+                            format!("Unable to export time range: {error}")
+                        } else {
+                            format!("无法导出时段：{error}")
+                        }
+                    });
                 let _ = send.send(result);
                 wake.request_repaint();
             }) {
             Ok(_) => self.export.receiver = Some(receive),
             Err(error) => {
-                self.export.outcome = Some(Err(format!("无法启动时段导出：{error}")));
+                self.export.outcome = Some(Err(if lang.is_en() {
+                    format!("Unable to start range export: {error}")
+                } else {
+                    format!("无法启动时段导出：{error}")
+                }));
             }
         }
     }
@@ -836,16 +1001,23 @@ impl IndexedArchive {
         self.export.outcome = Some(match receive.try_recv() {
             Ok(outcome) => outcome,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(mpsc::TryRecvError::Disconnected) => Err("导出时段已中断。".into()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(crate::i18n::t(
+                self.export.lang,
+                "Range export interrupted.",
+                "导出时段已中断。",
+            )
+            .into()),
         });
         self.export.receiver = None;
     }
 
     fn preview(&self, ui: &mut egui::Ui, titled: bool) {
+        let lang = crate::i18n::current(ui.ctx());
+        let title = crate::i18n::t(lang, "Packet Preview", "报文预览");
         if matches!(self.requested(), Some(ReadRequest::Frame(_))) {
-            theme::surfaces::grouped_card(ui, titled.then_some("报文预览"), |ui| {
+            theme::surfaces::grouped_card(ui, titled.then_some(title), |ui| {
                 ui.label(
-                    egui::RichText::new("正在读取报文…")
+                    egui::RichText::new(crate::i18n::t(lang, "Reading packet…", "正在读取报文…"))
                         .size(theme::CAPTION_TEXT_SIZE)
                         .color(theme::MUTED),
                 );
@@ -868,21 +1040,26 @@ impl IndexedArchive {
                     );
                 });
         } else if let Some(frame) = &self.frame {
-            theme::surfaces::grouped_card(ui, titled.then_some("报文预览"), |ui| {
+            theme::surfaces::grouped_card(ui, titled.then_some(title), |ui| {
                 frame.show(ui);
             });
         } else if !titled {
             theme::surfaces::grouped_card(ui, None, |ui| {
                 theme::surfaces::empty_state(
                     ui,
-                    "未选择报文",
-                    Some("点击左侧列表中的任意报文以预览详情与字节"),
+                    crate::i18n::t(lang, "No Packet Selected", "未选择报文"),
+                    Some(crate::i18n::t(
+                        lang,
+                        "Click any packet on the left to preview its metadata and bytes",
+                        "点击左侧列表中的任意报文以预览详情与字节",
+                    )),
                 );
             });
         }
     }
 
     pub(super) fn show(&mut self, ctx: &egui::Context, can_open_capture: bool) -> ArchiveAction {
+        let lang = crate::i18n::current(ctx);
         self.poll_read();
         let mut open = true;
         let mut action = ArchiveAction::Keep;
@@ -890,9 +1067,9 @@ impl IndexedArchive {
         crate::theme::surfaces::window(
             ctx,
             if scope.is_some() {
-                "索引会话"
+                crate::i18n::t(lang, "Indexed Session", "索引会话")
             } else {
-                "恢复索引缓存"
+                crate::i18n::t(lang, "Recovery Index Cache", "恢复索引缓存")
             },
         )
         .id(egui::Id::new("indexed-archive"))
@@ -908,67 +1085,119 @@ impl IndexedArchive {
                     let len = self.len();
                     let (headline, detail, capture_button) = match scope {
                         Some(source::SavedCapture::AuthoritativePcapng) => (
-                            format!("实收报文索引 {len} 条"),
-                            "目录另存有原始抓包",
-                            Some("打开完整抓包"),
+                            if lang.is_en() {
+                                format!("Captured Packet Index ({len})")
+                            } else {
+                                format!("实收报文索引 {len} 条")
+                            },
+                            crate::i18n::t(
+                                lang,
+                                "Original capture saved alongside this index",
+                                "目录另存有原始抓包",
+                            ),
+                            Some(crate::i18n::t(lang, "Open Full Capture", "打开完整抓包")),
                         ),
                         Some(source::SavedCapture::DeliveredSession) => (
-                            format!("实收报文索引 {len} 条"),
-                            "抓包只包含已接收的报文",
-                            Some("打开已保存抓包"),
+                            if lang.is_en() {
+                                format!("Captured Packet Index ({len})")
+                            } else {
+                                format!("实收报文索引 {len} 条")
+                            },
+                            crate::i18n::t(
+                                lang,
+                                "Capture contains only delivered packets",
+                                "抓包只包含已接收的报文",
+                            ),
+                            Some(crate::i18n::t(
+                                lang,
+                                "Open Saved Capture",
+                                "打开已保存抓包",
+                            )),
                         ),
                         None => (
-                            format!("已提交的实收报文 {len} 条"),
-                            "只读缓存，每次打开显示当时已提交的范围。",
+                            if lang.is_en() {
+                                format!("Committed Captured Packets ({len})")
+                            } else {
+                                format!("已提交的实收报文 {len} 条")
+                            },
+                            crate::i18n::t(
+                                lang,
+                                "Read-only cache showing the range committed when opened.",
+                                "只读缓存，每次打开显示当时已提交的范围。",
+                            ),
                             None,
                         ),
                     };
-                    theme::surfaces::grouped_card(ui, Some("会话概览"), |ui| {
-                        ui.label(
-                            egui::RichText::new(headline)
-                                .size(14.5)
-                                .color(theme::INK)
-                                .strong(),
-                        );
-                        ui.add_space(2.0);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(detail)
-                                    .size(theme::CAPTION_TEXT_SIZE)
-                                    .color(theme::MUTED),
-                            )
-                            .wrap(),
-                        );
-                    });
-                    ui.add_space(4.0);
-                    theme::surfaces::grouped_card(ui, Some("报文抽检"), |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            theme::control_row(ui);
-                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                            let can_read = self.requested().is_none() && len > 0;
+                    theme::surfaces::grouped_card(
+                        ui,
+                        Some(crate::i18n::t(lang, "Session Overview", "会话概览")),
+                        |ui| {
                             ui.label(
-                                egui::RichText::new("实收编号")
+                                egui::RichText::new(headline)
+                                    .size(14.5)
+                                    .color(theme::INK)
+                                    .strong(),
+                            );
+                            ui.add_space(2.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(detail)
+                                        .size(theme::CAPTION_TEXT_SIZE)
+                                        .color(theme::MUTED),
+                                )
+                                .wrap(),
+                            );
+                        },
+                    );
+                    ui.add_space(4.0);
+                    theme::surfaces::grouped_card(
+                        ui,
+                        Some(crate::i18n::t(lang, "Sample Packet", "报文抽检")),
+                        |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                theme::control_row(ui);
+                                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                                let can_read = self.requested().is_none() && len > 0;
+                                ui.label(
+                                    egui::RichText::new(crate::i18n::t(
+                                        lang,
+                                        "Packet #",
+                                        "实收编号",
+                                    ))
                                     .size(theme::CAPTION_TEXT_SIZE)
                                     .color(theme::MUTED),
-                            );
-                            ui.add_enabled(
-                                can_read,
-                                egui::DragValue::new(&mut self.number).range(1..=len.max(1)),
-                            );
-                            if ui
-                                .add_enabled(can_read, theme::control_button("读取报文"))
-                                .clicked()
-                            {
-                                self.request_frame(self.number, ctx);
-                            }
-                        });
-                    });
+                                );
+                                ui.add_enabled(
+                                    can_read,
+                                    egui::DragValue::new(&mut self.number).range(1..=len.max(1)),
+                                );
+                                if ui
+                                    .add_enabled(
+                                        can_read,
+                                        theme::control_button(crate::i18n::t(
+                                            lang,
+                                            "Read Packet",
+                                            "读取报文",
+                                        )),
+                                    )
+                                    .clicked()
+                                {
+                                    self.request_frame(self.number, ctx);
+                                }
+                            });
+                        },
+                    );
+                    let open_workbench_label = crate::i18n::t(
+                        lang,
+                        "Open in Paged Workbench",
+                        "在工作台分页查看",
+                    );
                     theme::surfaces::actions(ui, |ui| {
                         if let Some(label) = capture_button {
                             if ui
                                 .add_enabled(
                                     can_open_capture,
-                                    theme::control_button("在工作台分页查看"),
+                                    theme::control_button(open_workbench_label),
                                 )
                                 .clicked()
                             {
@@ -981,7 +1210,7 @@ impl IndexedArchive {
                             }
                         } else if theme::prominent_action(
                             ui,
-                            "在工作台分页查看",
+                            open_workbench_label,
                             can_open_capture,
                             theme::ACCENT,
                         )
@@ -1009,35 +1238,47 @@ impl IndexedArchive {
 
 impl FramePreview {
     fn show(&self, ui: &mut egui::Ui) {
+        let lang = crate::i18n::current(ui.ctx());
+        let header = if lang.is_en() {
+            format!("Packet #{} · {} / {} B", self.number, self.length, self.original_length)
+        } else {
+            format!("实收 #{} · {} / {} 字节", self.number, self.length, self.original_length)
+        };
         ui.label(
-            egui::RichText::new(format!(
-                "实收 #{} · {} / {} 字节",
-                self.number, self.length, self.original_length
-            ))
-            .font(numeric_font(ui, 13.5))
-            .color(theme::INK)
-            .strong(),
+            egui::RichText::new(header)
+                .font(numeric_font(ui, 13.5))
+                .color(theme::INK)
+                .strong(),
         );
         ui.add_space(2.0);
         ui.label(
             egui::RichText::new(
-                capture_clock::format_local(self.timestamp_ns, 9, true)
-                    .unwrap_or_else(|| "采集时间未知".into()),
+                capture_clock::format_local(self.timestamp_ns, 9, true).unwrap_or_else(|| {
+                    crate::i18n::t(lang, "Capture time unknown", "采集时间未知").into()
+                }),
             )
             .font(numeric_font(ui, theme::CAPTION_TEXT_SIZE))
             .color(theme::MUTED),
         );
         let (section, interface, linktype) = self.location;
+        let loc_text = if lang.is_en() {
+            format!("Sec {section} · Iface {interface} · LinkType {linktype}")
+        } else {
+            format!("段 {section} · 接口 {interface} · 链路类型 {linktype}")
+        };
         ui.label(
-            egui::RichText::new(format!(
-                "段 {section} · 接口 {interface} · 链路类型 {linktype}"
-            ))
-            .size(theme::CAPTION_TEXT_SIZE)
-            .color(theme::MUTED),
+            egui::RichText::new(loc_text)
+                .size(theme::CAPTION_TEXT_SIZE)
+                .color(theme::MUTED),
         );
         hairline_divider(ui);
+        let prefix_text = if lang.is_en() {
+            format!("First {} bytes", self.bytes.len())
+        } else {
+            format!("前 {} 字节", self.bytes.len())
+        };
         ui.label(
-            egui::RichText::new(format!("前 {} 字节", self.bytes.len()))
+            egui::RichText::new(prefix_text)
                 .size(theme::CAPTION_TEXT_SIZE)
                 .color(theme::MUTED),
         );

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh-Hans</string>
+    <string>en</string>
     <key>CFBundleDisplayName</key>
     <string>Pakt</string>
     <key>CFBundleExecutable</key>
@@ -15,13 +15,13 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.21.14</string>
+    <string>0.21.15</string>
     <key>CFBundleVersion</key>
-    <string>134</string>
+    <string>135</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSDocumentsFolderUsageDescription</key>
-    <string>Pakt 需要访问“文稿”文件夹以打开或保存抓包文件（.pcap / .pcapng）。</string>
+    <string>Pakt needs access to your Documents folder to open or save packet captures (.pcap / .pcapng).</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

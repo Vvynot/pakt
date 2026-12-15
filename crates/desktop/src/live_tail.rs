@@ -102,6 +102,14 @@ pub(crate) fn strip_endpoints_prefix(info: &str) -> &str {
 /// Produce a clean non-empty semantic hint for rawless historical UDP rows
 /// whose decoder summary only carried `"src → dst · UDP sp → dp"`.
 pub(crate) fn udp_port_hint_from_info(info: &str, original_len: u32) -> String {
+    udp_port_hint_from_info_localized(crate::theme::thread_language(), info, original_len)
+}
+
+pub(crate) fn udp_port_hint_from_info_localized(
+    lang: crate::i18n::Language,
+    info: &str,
+    original_len: u32,
+) -> String {
     let s = strip_endpoints_prefix(info);
     if let Some(rest) = s.strip_prefix("UDP ").map(str::trim_start) {
         if let Some((sp_str, after)) = rest.split_once(" → ") {
@@ -110,19 +118,23 @@ pub(crate) fn udp_port_hint_from_info(info: &str, original_len: u32) -> String {
             let dp = dp_str.parse::<u16>().ok();
             let has_port = |p: u16| sp == Some(p) || dp == Some(p);
             let kind = if has_port(53) {
-                Some("DNS 数据报")
+                Some(crate::i18n::t(lang, "DNS datagram", "DNS 数据报"))
             } else if has_port(5353) {
-                Some("mDNS 数据报")
+                Some(crate::i18n::t(lang, "mDNS datagram", "mDNS 数据报"))
             } else if has_port(443) || has_port(8443) {
-                Some("QUIC / HTTP3 数据报")
+                Some(crate::i18n::t(
+                    lang,
+                    "QUIC / HTTP3 datagram",
+                    "QUIC / HTTP3 数据报",
+                ))
             } else if has_port(123) {
-                Some("NTP 数据报")
+                Some(crate::i18n::t(lang, "NTP datagram", "NTP 数据报"))
             } else if has_port(67) || has_port(68) || has_port(546) || has_port(547) {
-                Some("DHCP 数据报")
+                Some(crate::i18n::t(lang, "DHCP datagram", "DHCP 数据报"))
             } else if has_port(1900) {
-                Some("SSDP 发现")
+                Some(crate::i18n::t(lang, "SSDP discovery", "SSDP 发现"))
             } else if has_port(51820) || has_port(41641) {
-                Some("WireGuard 隧道")
+                Some(crate::i18n::t(lang, "WireGuard tunnel", "WireGuard 隧道"))
             } else {
                 None
             };
@@ -131,7 +143,10 @@ pub(crate) fn udp_port_hint_from_info(info: &str, original_len: u32) -> String {
             }
         }
     }
-    format!("UDP 数据报 · {original_len} B")
+    format!(
+        "{} · {original_len} B",
+        crate::i18n::t(lang, "UDP datagram", "UDP 数据报")
+    )
 }
 
 /// Strip leading `"src → dst · "` and `"TCP/UDP sp → dp"` port boilerplate from
@@ -162,18 +177,22 @@ pub(crate) fn strip_transport_ports_prefix(info: &str) -> &str {
     tail.strip_prefix("·").map_or(tail, str::trim_start)
 }
 
-/// Convert raw ARP decoder summaries into concise Chinese semantics without
+/// Convert raw ARP decoder summaries into concise localized semantics without
 /// duplicating the IP endpoints already rendered in the endpoints column.
 pub(crate) fn clean_arp_summary(info: &str) -> String {
+    clean_arp_summary_localized(crate::theme::thread_language(), info)
+}
+
+pub(crate) fn clean_arp_summary_localized(lang: crate::i18n::Language, info: &str) -> String {
     let trimmed = info.trim();
     if trimmed.contains("[ARP Probe]") {
-        return "ARP 地址探测".to_owned();
+        return crate::i18n::t(lang, "ARP Probe", "ARP 地址探测").to_owned();
     }
     if trimmed.contains("[Gratuitous ARP]") {
-        return "免费 ARP 宣告".to_owned();
+        return crate::i18n::t(lang, "Gratuitous ARP", "免费 ARP 宣告").to_owned();
     }
     if trimmed.starts_with("ARP request") {
-        return "地址解析请求".to_owned();
+        return crate::i18n::t(lang, "ARP Request", "地址解析请求").to_owned();
     }
     if trimmed.starts_with("ARP reply") {
         if let Some((_, rhs)) = trimmed.split_once(" · ") {
@@ -184,19 +203,30 @@ pub(crate) fn clean_arp_summary(info: &str) -> String {
                     .map(str::trim)
                     .filter(|mac| mac.contains(':'))
                 {
-                    return format!("地址解析应答 · {mac}");
+                    return format!(
+                        "{} · {mac}",
+                        crate::i18n::t(lang, "ARP Reply", "地址解析应答")
+                    );
                 }
             }
         }
-        return "地址解析应答".to_owned();
+        return crate::i18n::t(lang, "ARP Reply", "地址解析应答").to_owned();
     }
     if trimmed.starts_with("ARP operation") {
-        return "ARP 操作".to_owned();
+        return crate::i18n::t(lang, "ARP Operation", "ARP 操作").to_owned();
     }
     strip_endpoints_prefix(trimmed).to_owned()
 }
 
 pub(crate) fn build_transport_smart_tag(
+    tp: &TransportPayloadRef<'_>,
+    l7: Option<&L7QuickSummary>,
+) -> String {
+    build_transport_smart_tag_localized(crate::theme::thread_language(), tp, l7)
+}
+
+pub(crate) fn build_transport_smart_tag_localized(
+    lang: crate::i18n::Language,
     tp: &TransportPayloadRef<'_>,
     l7: Option<&L7QuickSummary>,
 ) -> String {
@@ -220,21 +250,29 @@ pub(crate) fn build_transport_smart_tag(
             parts.push(format!("[{names}]"));
         }
         if is_zero_win {
-            parts.push("[零窗口]".to_owned());
+            parts.push(crate::i18n::t(lang, "[Zero Window]", "[零窗口]").to_owned());
         }
         if let Some(s) = l7 {
             parts.push(format_l7_smart_tag(s));
         } else if !tp.payload.is_empty() {
-            parts.push(format!("载荷 {} B", tp.payload.len()));
+            parts.push(format!(
+                "{} {} B",
+                crate::i18n::t(lang, "Payload", "载荷"),
+                tp.payload.len()
+            ));
         } else if parts.is_empty() {
-            parts.push("TCP 控制帧".to_owned());
+            parts.push(crate::i18n::t(lang, "TCP control frame", "TCP 控制帧").to_owned());
         }
     } else if let Some(s) = l7 {
         parts.push(format_l7_smart_tag(s));
     } else if !tp.payload.is_empty() {
-        parts.push(format!("载荷 {} B", tp.payload.len()));
+        parts.push(format!(
+            "{} {} B",
+            crate::i18n::t(lang, "Payload", "载荷"),
+            tp.payload.len()
+        ));
     } else {
-        parts.push("空数据报".to_owned());
+        parts.push(crate::i18n::t(lang, "Empty datagram", "空数据报").to_owned());
     }
     parts.join(" · ")
 }
@@ -809,6 +847,59 @@ mod tests {
         assert_eq!(
             live_tail_hint(&icmp_ok, 0.0).severity,
             crate::packet_list::RowSeverity::Normal
+        );
+    }
+
+    #[test]
+    fn localized_live_tail_summaries_render_english_and_chinese_cleanly() {
+        use crate::i18n::Language;
+
+        assert_eq!(
+            udp_port_hint_from_info_localized(
+                Language::En,
+                "192.0.2.1 → 192.0.2.2 · UDP 51234 → 53",
+                74
+            ),
+            "DNS datagram · 74 B"
+        );
+        assert_eq!(
+            udp_port_hint_from_info_localized(
+                Language::ZhCn,
+                "192.0.2.1 → 192.0.2.2 · UDP 51234 → 53",
+                74
+            ),
+            "DNS 数据报 · 74 B"
+        );
+        assert_eq!(
+            clean_arp_summary_localized(
+                Language::En,
+                "ARP request (1) · 0.0.0.0 (aa:bb:cc:dd:ee:ff) → 192.0.2.2 (00:00:00:00:00:00) [ARP Probe]"
+            ),
+            "ARP Probe"
+        );
+        assert_eq!(
+            clean_arp_summary_localized(
+                Language::En,
+                "ARP reply (2) · 192.0.2.2 (11:22:33:44:55:66) → 192.0.2.1 (aa:bb:cc:dd:ee:ff)"
+            ),
+            "ARP Reply · 11:22:33:44:55:66"
+        );
+
+        let zero_win_obs = {
+            let mut obs = tcp(&[]);
+            obs.data[48] = 0;
+            obs
+        };
+        let tp_zero = locate_transport_payload(1, &zero_win_obs.data).unwrap();
+        assert_eq!(
+            build_transport_smart_tag_localized(Language::En, &tp_zero, None),
+            "[Zero Window]"
+        );
+        let payload_obs = tcp(b"abc");
+        let tp_payload = locate_transport_payload(1, &payload_obs.data).unwrap();
+        assert_eq!(
+            build_transport_smart_tag_localized(Language::En, &tp_payload, None),
+            "ACK · Payload 3 B"
         );
     }
 }

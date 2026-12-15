@@ -89,7 +89,24 @@ fn relative(origin: i128, range: Span) -> (f64, f64) {
         (range.1 - origin) as f64 / 1e9,
     )
 }
+#[cfg(test)]
 fn periods(
+    available: Span,
+    target: Span,
+    picked: Option<Span>,
+    explicit: bool,
+) -> Result<[Span; 2], &'static str> {
+    periods_localized(
+        crate::i18n::Language::ZhCn,
+        available,
+        target,
+        picked,
+        explicit,
+    )
+}
+
+fn periods_localized(
+    lang: crate::i18n::Language,
     available: Span,
     target: Span,
     picked: Option<Span>,
@@ -97,14 +114,26 @@ fn periods(
 ) -> Result<[Span; 2], &'static str> {
     let (start, end) = (target.0.max(available.0), target.1.min(available.1));
     if end <= start {
-        return Err("当前范围内没有可对比的记录");
+        return Err(crate::i18n::t(
+            lang,
+            "No comparable records in the current range",
+            "当前范围内没有可对比的记录",
+        ));
     }
     if let Some(base) = picked {
         if base.0 < available.0 || base.1 > available.1 || base.0 >= base.1 {
-            return Err("对照段超出了这份记录的可用范围");
+            return Err(crate::i18n::t(
+                lang,
+                "Baseline range is outside this recording's available span",
+                "对照段超出了这份记录的可用范围",
+            ));
         }
         if base == (start, end) {
-            return Err("已固定对照段，请在上方框选要比较的时段");
+            return Err(crate::i18n::t(
+                lang,
+                "Baseline pinned; brush another range above to compare",
+                "已固定对照段，请在上方框选要比较的时段",
+            ));
         }
         return Ok([(start, end), base]);
     }
@@ -115,7 +144,11 @@ fn periods(
         let middle = start + (end - start) / 2;
         return Ok([(middle, end), (start, middle)]);
     }
-    Err("前面没有等长记录。可将这段设为对照，再框选另一段")
+    Err(crate::i18n::t(
+        lang,
+        "No preceding equal-length span. Pin this range as baseline, then brush another range.",
+        "前面没有等长记录。可将这段设为对照，再框选另一段",
+    ))
 }
 impl Analyzer {
     fn investigation_origin(&self) -> i128 {
@@ -155,43 +188,67 @@ impl Analyzer {
             }
         }
     }
-    pub(super) fn investigation_buttons(&mut self, ui: &mut egui::Ui) {
-        let lang = crate::i18n::current(ui.ctx());
-        let can_compare = self
-            .viewport_provider
+    pub(super) fn can_compare_periods(&self) -> bool {
+        self.viewport_provider
             .as_ref()
             .is_none_or(|p| p.supports_comparison())
-            && self.recorded_span().is_some();
-        if self.main_view == MainView::Topology && (can_compare || self.investigation.comparing) {
-            if theme::segmented_tab(
-                ui,
-                if self.investigation.comparing {
-                    crate::i18n::t(lang, "Back to Topology", "返回拓扑")
-                } else {
-                    crate::i18n::t(lang, "Compare", "对比")
-                },
-                self.investigation.comparing,
-            )
-            .on_hover_text(crate::i18n::t(
-                lang,
-                "Time-range compare: diff traffic side by side across two periods",
-                "时段对比：并排对比两段时间的流量差异",
-            ))
-            .clicked()
+            && self.recorded_span().is_some()
+    }
+    pub(super) fn open_period_comparison(&mut self, ctx: &egui::Context) {
+        self.investigation.comparing = true;
+        self.investigation.page = 0;
+        self.investigation.frozen = None;
+        self.investigation.pinned = None;
+        self.follow_live = false;
+        self.live_frame = None;
+        self.playing = false;
+        self.clamp_comparison_view_to_recorded();
+        ctx.request_repaint();
+    }
+    pub(super) fn investigation_back_label(
+        &self,
+        lang: crate::i18n::Language,
+    ) -> Option<&'static str> {
+        let back = self.investigation.back.as_ref()?;
+        let show = (self.main_view != MainView::Topology && self.main_view != back.main)
+            || (back.neighbours
+                && self.main_view == MainView::Topology
+                && !self.investigation.comparing);
+        if !show {
+            return None;
+        }
+        Some(if back.neighbours {
+            crate::i18n::t(lang, "‹ Full Graph", "‹ 返回全图")
+        } else if back.main == MainView::Diagnostics {
+            crate::i18n::t(lang, "‹ Diagnostics", "‹ 返回分析")
+        } else if back.compare {
+            crate::i18n::t(lang, "‹ Compare", "‹ 返回对比")
+        } else {
+            crate::i18n::t(lang, "‹ Topology", "‹ 返回拓扑")
+        })
+    }
+    pub(super) fn investigation_buttons(&mut self, ui: &mut egui::Ui) {
+        let lang = crate::i18n::current(ui.ctx());
+        if self.main_view == MainView::Topology && self.investigation.comparing {
+            if ui
+                .add(theme::control_button(crate::i18n::t(
+                    lang,
+                    "← Back to Topology",
+                    "← 返回拓扑",
+                )))
+                .on_hover_text(crate::i18n::t(
+                    lang,
+                    "Exit time-range comparison and return to topology graph",
+                    "退出时段对比并返回拓扑视图",
+                ))
+                .clicked()
             {
-                self.investigation.comparing = !self.investigation.comparing;
+                self.investigation.comparing = false;
                 self.investigation.page = 0;
                 self.investigation.frozen = None;
                 self.investigation.pinned = None;
-                if self.investigation.comparing {
-                    self.follow_live = false;
-                    self.live_frame = None;
-                    self.playing = false;
-                    self.clamp_comparison_view_to_recorded();
-                } else {
-                    self.investigation.running = None;
-                    self.investigation.updating.clear();
-                }
+                self.investigation.running = None;
+                self.investigation.updating.clear();
             }
         }
         if self.investigation.back.as_ref().is_some_and(|back| {
@@ -200,32 +257,8 @@ impl Analyzer {
         }) {
             self.investigation.back = None;
         }
-        if self.investigation.back.as_ref().is_some_and(|back| {
-            (self.main_view != MainView::Topology && self.main_view != back.main)
-                || (back.neighbours
-                    && self.main_view == MainView::Topology
-                    && !self.investigation.comparing)
-        }) {
-            let title = if self
-                .investigation
-                .back
-                .as_ref()
-                .is_some_and(|b| b.neighbours)
-            {
-                crate::i18n::t(lang, "‹ Full Graph", "‹ 返回全图")
-            } else if self
-                .investigation
-                .back
-                .as_ref()
-                .is_some_and(|b| b.main == MainView::Diagnostics)
-            {
-                crate::i18n::t(lang, "‹ Diagnostics", "‹ 返回分析")
-            } else if self.investigation.back.as_ref().is_some_and(|b| b.compare) {
-                crate::i18n::t(lang, "‹ Compare", "‹ 返回对比")
-            } else {
-                crate::i18n::t(lang, "‹ Topology", "‹ 返回拓扑")
-            };
-            if ui.add(theme::metrics::Size::for_row(ui).button(title)).clicked() {
+        if let Some(title) = self.investigation_back_label(lang) {
+            if ui.add(theme::control_button(title)).clicked() {
                 self.return_to_relations(ui.ctx());
             }
         }
@@ -409,7 +442,9 @@ impl Analyzer {
             .reference
             .filter(|v| v.0 == self.session.active_section)
             .map(|v| v.1);
-        let spans = periods(
+        let lang = crate::i18n::current(ui.ctx());
+        let spans = periods_localized(
+            lang,
             support,
             (ns(origin, a), ns(origin, b)),
             pinned,
@@ -493,10 +528,17 @@ impl Analyzer {
             },
         }
     }
-    fn collect_comparison(&self, key: &Key) -> Result<Report, String> {
-        let query = self.frame_query(self.indexed_scope().ok_or("正在准备这条轨道")?);
+    fn collect_comparison(&self, lang: crate::i18n::Language, key: &Key) -> Result<Report, String> {
+        let query = self.frame_query(self.indexed_scope().ok_or_else(|| {
+            crate::i18n::t(lang, "Preparing this track…", "正在准备这条轨道")
+        })?);
         if self.custom_track_preparing() || self.packet_query_pending() {
-            return Err("正在更新筛选结果".into());
+            return Err(crate::i18n::t(
+                lang,
+                "Updating filter results…",
+                "正在更新筛选结果",
+            )
+            .into());
         }
         for &span in &key.spec.periods {
             let (a, b) = relative(self.investigation_origin(), span);
@@ -505,7 +547,12 @@ impl Analyzer {
                     .session
                     .prepare_frame_query(&query, Instant::now() + Duration::from_millis(4))
                 {
-                    return Err("正在准备筛选索引".into());
+                    return Err(crate::i18n::t(
+                        lang,
+                        "Preparing filter index…",
+                        "正在准备筛选索引",
+                    )
+                    .into());
                 }
             }
         }
@@ -630,8 +677,9 @@ impl Analyzer {
             self.investigation.updating.arm(Instant::now());
             self.investigation.running = Some((key.clone(), ticket));
         } else {
+            let lang = crate::i18n::current(ctx);
             self.investigation.updating.clear();
-            self.investigation.result = Some((key.clone(), Ok(self.collect_comparison(key)?)));
+            self.investigation.result = Some((key.clone(), Ok(self.collect_comparison(lang, key)?)));
         }
         Ok(())
     }
@@ -726,7 +774,8 @@ impl Analyzer {
             .reference
             .filter(|v| v.0 == section)
             .map(|v| v.1);
-        let spans = match periods(available, target, picked, self.selection.is_some()) {
+        let spans = match periods_localized(lang, available, target, picked, self.selection.is_some())
+        {
             Err(message) => {
                 ui.add_space(15.);
                 if let Some(range) = picked {
@@ -796,7 +845,7 @@ impl Analyzer {
             .filter(|(k, _)| k.generation == key.generation && k.section == key.section);
         let exact_match = swr_compatible.is_some_and(|(k, _)| *k == key);
         if let Some(e) = read_err {
-            if e.starts_with("正在") {
+            if e.starts_with("正在") || e.starts_with("Preparing") || e.starts_with("Updating") {
                 ctx.request_repaint_after(Duration::from_millis(45));
                 if swr_compatible.is_none() {
                     ui.weak(e);
@@ -858,12 +907,12 @@ impl Analyzer {
             ui.strong(format!(
                 "{}   {}    /    {}",
                 crate::i18n::t(lang, "Total", "合计"),
-                unit(total[0], metric),
-                unit(total[1], metric)
+                unit(lang, total[0], metric),
+                unit(lang, total[1], metric)
             ));
             ui.colored_label(
                 ink(total[0] - total[1]),
-                signed(total[0] - total[1], metric),
+                signed(lang, total[0] - total[1], metric),
             );
             if show_recalc {
                 ui.weak(crate::i18n::t(lang, "· Recalculating…", "· 正在重新计算…"));
@@ -1005,21 +1054,21 @@ impl Analyzer {
                             theme::INK,
                         );
                     let note = if e.samples[1].packets == 0 {
-                        "新增"
+                        crate::i18n::t(lang, "New", "新增")
                     } else if e.samples[0].packets == 0 {
-                        "本段未见"
+                        crate::i18n::t(lang, "Not seen", "本段未见")
                     } else {
                         ""
                     };
                     let text = if note.is_empty() {
-                        signed(delta, metric)
+                        signed(lang, delta, metric)
                     } else {
-                        format!("{note}  {}", signed(delta, metric))
+                        format!("{note}  {}", signed(lang, delta, metric))
                     };
                     let font = if compact { 12. } else { 14. };
                     for (col, label, color) in [
-                        (1, unit(a, metric), theme::INK),
-                        (2, unit(b, metric), theme::MUTED),
+                        (1, unit(lang, a, metric), theme::INK),
+                        (2, unit(lang, b, metric), theme::MUTED),
                         (3, text, ink(delta)),
                     ] {
                         let at = pos(col);
@@ -1088,14 +1137,25 @@ impl Analyzer {
                     }
                     response
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(format!(
-                            "{}\n本段  {} 帧  ·  {} 字节\n对照  {} 帧  ·  {} 字节",
-                            e.subject.label(),
-                            e.samples[0].packets,
-                            e.samples[0].bytes,
-                            e.samples[1].packets,
-                            e.samples[1].bytes
-                        ));
+                        .on_hover_text(if lang.is_en() {
+                            format!(
+                                "{}\nCurrent  {} frames  ·  {} bytes\nBaseline  {} frames  ·  {} bytes",
+                                e.subject.label(),
+                                e.samples[0].packets,
+                                e.samples[0].bytes,
+                                e.samples[1].packets,
+                                e.samples[1].bytes
+                            )
+                        } else {
+                            format!(
+                                "{}\n本段  {} 帧  ·  {} 字节\n对照  {} 帧  ·  {} 字节",
+                                e.subject.label(),
+                                e.samples[0].packets,
+                                e.samples[0].bytes,
+                                e.samples[1].packets,
+                                e.samples[1].bytes
+                            )
+                        });
                 }
             });
         if let Some((subject, period, frame)) = open {
@@ -1106,7 +1166,12 @@ impl Analyzer {
                 if frame.is_some() {
                     self.drill_into(&ctx, PacketFilterSet::default(), Some(period), frame);
                 } else {
-                    self.status = "这项统计无法对应到有效条件".into();
+                    self.status = crate::i18n::t(
+                        lang,
+                        "This entry does not map to a filterable condition",
+                        "这项统计无法对应到有效条件",
+                    )
+                    .into();
                 }
                 return;
             };
@@ -1123,8 +1188,12 @@ impl Analyzer {
         }
     }
 }
-fn unit(v: f64, m: Metric) -> String {
-    let suffix = if m == Metric::Bytes { "B/s" } else { "帧/s" };
+fn unit(lang: crate::i18n::Language, v: f64, m: Metric) -> String {
+    let suffix = if m == Metric::Bytes {
+        "B/s"
+    } else {
+        crate::i18n::t(lang, "pkt/s", "帧/s")
+    };
     let (n, prefix) = if v >= 1e9 {
         (v / 1e9, "G")
     } else if v >= 1e6 {
@@ -1152,7 +1221,7 @@ fn unit(v: f64, m: Metric) -> String {
         n
     )
 }
-fn signed(v: f64, m: Metric) -> String {
+fn signed(lang: crate::i18n::Language, v: f64, m: Metric) -> String {
     format!(
         "{}{}",
         if v > 0. {
@@ -1162,7 +1231,7 @@ fn signed(v: f64, m: Metric) -> String {
         } else {
             ""
         },
-        unit(v.abs(), m)
+        unit(lang, v.abs(), m)
     )
 }
 fn ink(v: f64) -> egui::Color32 {

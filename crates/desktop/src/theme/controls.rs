@@ -11,11 +11,17 @@ pub(crate) use super::metrics::{
 pub(crate) fn control_row(ui: &mut Ui) {
     super::sync_thread_language(ui.ctx());
     Size::Regular.apply(ui.spacing_mut());
+    let styles = &mut ui.style_mut().text_styles;
+    styles.insert(egui::TextStyle::Body, FontId::proportional(CONTROL_TEXT_SIZE));
+    styles.insert(egui::TextStyle::Button, FontId::proportional(CONTROL_TEXT_SIZE));
 }
 
 pub(crate) fn compact_row(ui: &mut Ui) {
     super::sync_thread_language(ui.ctx());
     Size::Compact.apply(ui.spacing_mut());
+    let styles = &mut ui.style_mut().text_styles;
+    styles.insert(egui::TextStyle::Body, FontId::proportional(CAPTION_TEXT_SIZE));
+    styles.insert(egui::TextStyle::Button, FontId::proportional(CAPTION_TEXT_SIZE));
 }
 
 pub(crate) fn frame(fill: Color32) -> egui::Frame {
@@ -155,10 +161,27 @@ impl Segments {
 }
 
 pub(crate) fn choices<T: Copy + PartialEq>(ui: &mut Ui, selected: &mut T, choices: &[(T, &str)]) {
+    choices_sized(ui, selected, choices, Size::Regular);
+}
+
+pub(crate) fn compact_choices<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    selected: &mut T,
+    choices: &[(T, &str)],
+) {
+    choices_sized(ui, selected, choices, Size::Compact);
+}
+
+fn choices_sized<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    selected: &mut T,
+    choices: &[(T, &str)],
+    size: Size,
+) {
     let width = choices
         .iter()
-        .map(|(_, label)| super::control_width(ui, label))
-        .fold(CONTROL_HEIGHT, f32::max);
+        .map(|(_, label)| size.button_width(ui, label))
+        .fold(size.height(), f32::max);
     let available = ui.available_width().max(1.);
     if width * choices.len() as f32 > available {
         // Do not wrap an exclusive group into an ambiguous second row.
@@ -170,11 +193,15 @@ pub(crate) fn choices<T: Copy + PartialEq>(ui: &mut Ui, selected: &mut T, choice
         let response = combo(ui.next_auto_id())
             .width(available.min(width + ui.spacing().icon_width + ui.spacing().icon_spacing))
             .truncate()
-            .selected_text(active)
+            .selected_text(egui::RichText::new(active).size(size.font_size()))
             .show_ui(ui, |ui| {
                 compact_row(ui);
                 for &(value, label) in choices {
-                    ui.selectable_value(selected, value, label);
+                    ui.selectable_value(
+                        selected,
+                        value,
+                        egui::RichText::new(label).size(size.font_size()),
+                    );
                 }
             })
             .response;
@@ -182,7 +209,7 @@ pub(crate) fn choices<T: Copy + PartialEq>(ui: &mut Ui, selected: &mut T, choice
         return;
     }
     if !choices.is_empty() {
-        let segments = Segments::new(ui, width * choices.len() as f32, choices.len());
+        let segments = Segments::sized(ui, width * choices.len() as f32, choices.len(), size);
         for (index, &(value, label)) in choices.iter().enumerate() {
             if segments
                 .item(ui, index, label, *selected == value)
@@ -245,8 +272,15 @@ fn segment(
 
 /// Even an unframed stepper has a full-height hit area and focus ring.
 pub(crate) fn step_button(ui: &mut Ui, label: &str, hint: &str) -> Response {
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(COMPACT_HEIGHT, CONTROL_HEIGHT), Sense::click());
+    step_button_sized(ui, label, hint, Size::Regular, COMPACT_HEIGHT)
+}
+
+pub(crate) fn compact_step_button(ui: &mut Ui, label: &str, hint: &str) -> Response {
+    step_button_sized(ui, label, hint, Size::Compact, 20.0)
+}
+
+fn step_button_sized(ui: &mut Ui, label: &str, hint: &str, size: Size, width: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, size.height()), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
     });
@@ -256,7 +290,7 @@ pub(crate) fn step_button(ui: &mut Ui, label: &str, hint: &str) -> Response {
         } else {
             ROLL_OVER
         };
-        ui.painter().rect_filled(rect, RADIUS, fill);
+        ui.painter().rect_filled(rect.shrink(1.0), RADIUS - 1, fill);
     }
     if response.has_focus() {
         focus(ui.painter(), rect);
@@ -267,7 +301,7 @@ pub(crate) fn step_button(ui: &mut Ui, label: &str, hint: &str) -> Response {
         ui.painter(),
         rect,
         label,
-        FontId::monospace(CONTROL_TEXT_SIZE),
+        FontId::monospace(size.font_size()),
         if response.hovered() {
             super::ACCENT_STRONG
         } else {

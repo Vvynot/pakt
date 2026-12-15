@@ -34,7 +34,10 @@ pub(crate) struct RemoteIndex {
     // The Agent runs one index projection at a time. Share one SSH bridge
     // across the timeline, reports and exports. A FIFO permit covers one RPC,
     // not a whole scan, so all three workers can advance between pages.
-    bridge: Arc<parking_lot::FairMutex<Option<Client>>>,
+    // `bridge_epoch` lets the UI invalidate a cached bridge without blocking
+    // on an in-flight RPC holding the FIFO permit.
+    bridge_epoch: Arc<AtomicU64>,
+    bridge: Arc<parking_lot::FairMutex<Option<(u64, Client)>>>,
     // UI observers never acquire the SSH permit. The last successful reply
     // lives only while its query is in flight, including early-return paths.
     preparing: Arc<parking_lot::Mutex<Option<Preparation>>>,
@@ -193,6 +196,7 @@ impl RemoteIndex {
             profile,
             generation,
             mock,
+            bridge_epoch: Arc::new(AtomicU64::new(0)),
             bridge: Default::default(),
             preparing: Default::default(),
             supports_review: features.review,
@@ -204,8 +208,10 @@ impl RemoteIndex {
         })
     }
     pub(crate) fn reset_bridge(&self) {
-        let mut guard = self.bridge.lock();
-        *guard = None;
+        self.bridge_epoch.fetch_add(1, Ordering::AcqRel);
+        if let Some(mut slot) = self.bridge.try_lock() {
+            *slot = None;
+        }
     }
 
     pub(crate) fn preparation(&self) -> Option<(u64, u64)> {
@@ -246,18 +252,28 @@ impl RemoteIndex {
                         break slot;
                     }
                 };
+                let epoch = self.bridge_epoch.load(Ordering::Acquire);
+                let mut client = connection
+                    .take()
+                    .filter(|(cached_epoch, _)| *cached_epoch == epoch)
+                    .map(|(_, client)| client);
                 let result = call_rpc(
                     &self.source,
                     self.profile,
                     Some(&self.generation),
                     args.clone(),
                     "workbench",
-                    &cancelled,
+                    || cancelled() || self.bridge_epoch.load(Ordering::Acquire) != epoch,
                     self.mock.as_ref(),
-                    &mut connection,
+                    &mut client,
                 );
-                if matches!(&result, Err(Failure::Failed(_))) {
-                    *connection = None
+                if matches!(&result, Err(Failure::Failed(_)))
+                    || self.bridge_epoch.load(Ordering::Acquire) != epoch
+                {
+                    drop(client);
+                    *connection = None;
+                } else {
+                    *connection = client.map(|c| (epoch, c));
                 }
                 result?
             };
@@ -874,11 +890,115 @@ mod tests {
         .unwrap();
         assert!(reader.bridge.lock().is_none());
         let client = Client::new("remote-host".into(), Profile::Official).unwrap();
-        *reader.bridge.lock() = Some(client);
+        let epoch = reader.bridge_epoch.load(Ordering::Acquire);
+        *reader.bridge.lock() = Some((epoch, client));
         assert!(reader.bridge.lock().is_some());
         reader.reset_bridge();
         assert!(reader.bridge.lock().is_none());
         reader.reset_bridge();
         assert!(reader.bridge.lock().is_none());
+    }
+
+    #[test]
+    fn reset_bridge_is_non_blocking_while_locked_and_discards_stale_epoch_client() {
+        use std::sync::OnceLock;
+
+        let generation = "00112233445566778899aabbccddeeff";
+        let source = SourceId {
+            host: "remote-host".into(),
+            profile: "正式",
+            profile_id: String::new(),
+            generation: Some(generation.into()),
+            started_ns: None,
+            session: "test".into(),
+            interface: "lo".into(),
+        };
+        let observer = Arc::new(OnceLock::<RemoteIndex>::new());
+        let view = Arc::downgrade(&observer);
+        let reset_mid_rpc = Arc::new(AtomicBool::new(false));
+        let trigger_mid_rpc = Arc::clone(&reset_mid_rpc);
+        let mock: Bridge = Arc::new(move |_| {
+            if trigger_mid_rpc.swap(false, Ordering::AcqRel) {
+                let live = view.upgrade().unwrap();
+                live.get().unwrap().reset_bridge();
+            }
+            Ok(json!({
+                "phase": "ready",
+                "generation": generation,
+                "indexed": 17,
+                "through_id": 17,
+                "result": Answer::Count(9),
+            }))
+        });
+        let reader = RemoteIndex::new(
+            source,
+            Profile::Official,
+            generation.into(),
+            Some(mock),
+            IndexFeatures::default(),
+        )
+        .unwrap();
+        assert!(observer.set(reader.clone()).is_ok());
+
+        // 1. While another thread holds `bridge`, `reset_bridge()` must return immediately
+        //    without waiting for the lock to be released, and bump `bridge_epoch`.
+        let client = Client::new("remote-host".into(), Profile::Official).unwrap();
+        let initial_epoch = reader.bridge_epoch.load(Ordering::Acquire);
+        *reader.bridge.lock() = Some((initial_epoch, client));
+
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let holder = reader.clone();
+        let handle = std::thread::spawn(move || {
+            let _guard = holder.bridge.lock();
+            locked_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        locked_rx.recv().unwrap();
+
+        reader.reset_bridge();
+        assert_eq!(
+            reader.bridge_epoch.load(Ordering::Acquire),
+            initial_epoch + 1
+        );
+        // Only now release the background lock — if `reset_bridge()` had blocked,
+        // this test would have deadlocked before reaching `release_tx.send(())`.
+        release_tx.send(()).unwrap();
+        handle.join().unwrap();
+
+        // The stale client from `initial_epoch` is still sitting in the slot until the next
+        // worker acquires it, and must be discarded on epoch mismatch.
+        assert!(reader
+            .bridge
+            .lock()
+            .as_ref()
+            .is_some_and(|(e, _)| *e == initial_epoch));
+        assert!(matches!(
+            reader.query(&query(8), || false),
+            Ok(Answer::Count(9))
+        ));
+        assert!(
+            reader.bridge.lock().is_none(),
+            "stale-epoch client must be discarded before reuse"
+        );
+
+        // 2. If `reset_bridge()` arrives mid-RPC while the worker holds `bridge`,
+        //    the worker must NOT re-cache the pre-reset client after `call_rpc` returns.
+        let epoch_before = reader.bridge_epoch.load(Ordering::Acquire);
+        let client2 = Client::new("remote-host".into(), Profile::Official).unwrap();
+        *reader.bridge.lock() = Some((epoch_before, client2));
+        reset_mid_rpc.store(true, Ordering::Release);
+        assert!(matches!(
+            reader.query(&query(8), || false),
+            Ok(Answer::Count(9))
+        ));
+        assert_eq!(
+            reader.bridge_epoch.load(Ordering::Acquire),
+            epoch_before + 1
+        );
+        assert!(
+            reader.bridge.lock().is_none(),
+            "mid-RPC reset_bridge must drop the old client instead of caching it"
+        );
     }
 }

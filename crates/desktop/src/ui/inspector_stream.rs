@@ -635,14 +635,24 @@ fn append_hex_dump(out: &mut String, bytes: &[u8], mut row: impl FnMut(&str, Ran
     }
 }
 
+#[cfg(test)]
 pub(super) fn format_turn_body(turn: &StreamTurn, mode: StreamViewMode) -> String {
-    format_turn_body_with_payload(turn, |out, bytes| match mode {
+    format_turn_body_localized(crate::i18n::Language::ZhCn, turn, mode)
+}
+
+fn format_turn_body_localized(
+    lang: crate::i18n::Language,
+    turn: &StreamTurn,
+    mode: StreamViewMode,
+) -> String {
+    format_turn_body_with_payload(lang, turn, |out, bytes| match mode {
         StreamViewMode::Utf8Text => out.push_str(&format_utf8_text(bytes)),
         StreamViewMode::HexDump => append_hex_dump(out, bytes, |_, _, _| {}),
     })
 }
 
 fn format_turn_body_with_payload(
+    lang: crate::i18n::Language,
     turn: &StreamTurn,
     mut payload: impl FnMut(&mut String, &[u8]),
 ) -> String {
@@ -654,7 +664,11 @@ fn format_turn_body_with_payload(
                 if !out.is_empty() && !out.ends_with('\n') {
                     out.push('\n');
                 }
-                out.push_str(&format!("[缺失 {missing_bytes} 字节]"));
+                if lang.is_en() {
+                    out.push_str(&format!("[Missing {missing_bytes} bytes]"));
+                } else {
+                    out.push_str(&format!("[缺失 {missing_bytes} 字节]"));
+                }
                 if idx + 1 < turn.parts.len() {
                     out.push('\n');
                 }
@@ -670,61 +684,101 @@ pub(super) fn format_stream_copy(
     mode: StreamViewMode,
     filter: StreamDirFilter,
 ) -> String {
-    format_stream_copy_with_offset(stream, mode, filter, 0)
+    format_stream_copy_with_offset(crate::i18n::Language::ZhCn, stream, mode, filter, 0)
 }
 
 fn format_stream_copy_with_offset(
+    lang: crate::i18n::Language,
     stream: &ReconstructedStream,
     mode: StreamViewMode,
     filter: StreamDirFilter,
     id_offset: usize,
 ) -> String {
     let mut out = String::new();
-    out.push_str(&format!(
-        "# {} 流追踪: {} ↔ {}",
-        stream.key.protocol.label(),
-        stream.key.a,
-        stream.key.b
-    ));
+    if lang.is_en() {
+        out.push_str(&format!(
+            "# {} Stream: {} ↔ {}",
+            stream.key.protocol.label(),
+            stream.key.a,
+            stream.key.b
+        ));
+    } else {
+        out.push_str(&format!(
+            "# {} 流追踪: {} ↔ {}",
+            stream.key.protocol.label(),
+            stream.key.a,
+            stream.key.b
+        ));
+    }
     if let Some(host) = &stream.host_or_sni {
         out.push_str(&format!(" ({host})"));
     }
     out.push('\n');
     let mut notes = Vec::new();
     if stream.missing_bytes > 0 {
-        notes.push(format!(
-            "检测到 {} 处序列缺口（共缺失 {} 字节）",
-            stream.gap_count, stream.missing_bytes
-        ));
+        if lang.is_en() {
+            notes.push(format!(
+                "{} sequence gaps detected ({} bytes missing)",
+                stream.gap_count, stream.missing_bytes
+            ));
+        } else {
+            notes.push(format!(
+                "检测到 {} 处序列缺口（共缺失 {} 字节）",
+                stream.gap_count, stream.missing_bytes
+            ));
+        }
     }
     if stream.truncated {
-        notes.push("已达 256 KiB 上限，后续载荷已截断".to_owned());
+        notes.push(
+            crate::i18n::t(
+                lang,
+                "256 KiB limit reached; remaining payload truncated",
+                "已达 256 KiB 上限，后续载荷已截断",
+            )
+            .to_owned(),
+        );
     }
     if !notes.is_empty() {
-        out.push_str(&format!("# 注意：{}\n", notes.join("；")));
+        if lang.is_en() {
+            out.push_str(&format!("# Note: {}\n", notes.join("; ")));
+        } else {
+            out.push_str(&format!("# 注意：{}\n", notes.join("；")));
+        }
     }
     for turn in stream.turns.iter().filter(|t| filter.matches(t.direction)) {
         let gap_note = if turn.missing_bytes > 0 {
-            format!(" · 缺失 {} 字节", turn.missing_bytes)
+            if lang.is_en() {
+                format!(" · {} bytes missing", turn.missing_bytes)
+            } else {
+                format!(" · 缺失 {} 字节", turn.missing_bytes)
+            }
         } else {
             String::new()
         };
         out.push_str(&format!(
             "\n--- {} · {} · {} B{gap_note} ---\n",
             turn.direction.label(),
-            format_frame_ids_with_offset(&turn.frame_ids, id_offset),
+            format_frame_ids_with_offset(lang, &turn.frame_ids, id_offset),
             turn.bytes.len()
         ));
-        out.push_str(&format_turn_body(turn, mode));
+        out.push_str(&format_turn_body_localized(lang, turn, mode));
         out.push('\n');
     }
     if stream.truncated {
-        out.push_str("\n[已达 256 KiB 上限，后续载荷已截断]\n");
+        out.push_str(crate::i18n::t(
+            lang,
+            "\n[256 KiB limit reached; remaining payload truncated]\n",
+            "\n[已达 256 KiB 上限，后续载荷已截断]\n",
+        ));
     }
     out
 }
 
-fn format_frame_ids_with_offset(ids: &[usize], offset: usize) -> String {
+fn format_frame_ids_with_offset(
+    lang: crate::i18n::Language,
+    ids: &[usize],
+    offset: usize,
+) -> String {
     match ids {
         [] => "#?".to_owned(),
         [only] => format!("#{}", only + offset + 1),
@@ -735,12 +789,23 @@ fn format_frame_ids_with_offset(ids: &[usize], offset: usize) -> String {
             .join(", ")
             .replace("", "")
             .if_empty_else(|| format!("#{}..#{}", first + offset + 1, last + offset + 1)),
-        [first, .., last] => format!(
-            "#{}..#{} ({} 帧)",
-            first + offset + 1,
-            last + offset + 1,
-            ids.len()
-        ),
+        [first, .., last] => {
+            if lang.is_en() {
+                format!(
+                    "#{}..#{} ({} frames)",
+                    first + offset + 1,
+                    last + offset + 1,
+                    ids.len()
+                )
+            } else {
+                format!(
+                    "#{}..#{} ({} 帧)",
+                    first + offset + 1,
+                    last + offset + 1,
+                    ids.len()
+                )
+            }
+        }
     }
 }
 
@@ -778,7 +843,13 @@ struct StreamUiState {
 
 #[derive(Clone, Default)]
 struct StreamSearch {
-    key: Option<(u64, StreamViewMode, StreamDirFilter, String)>,
+    key: Option<(
+        u64,
+        StreamViewMode,
+        StreamDirFilter,
+        crate::i18n::Language,
+        String,
+    )>,
     hits: Vec<StreamMatch>,
     active: usize,
     invalid_hex: bool,
@@ -865,7 +936,7 @@ fn parse_hex_query(query: &str) -> Option<Vec<u8>> {
 }
 
 impl StreamSearch {
-    /// Returns whether the new result should be revealed in the viewport.
+    #[cfg(test)]
     fn update(
         &mut self,
         stream: &ReconstructedStream,
@@ -873,19 +944,30 @@ impl StreamSearch {
         filter: StreamDirFilter,
         query: &str,
     ) -> bool {
-        if self
-            .key
-            .as_ref()
-            .is_some_and(|(revision, view_mode, direction, cached)| {
+        self.update_localized(crate::i18n::Language::ZhCn, stream, mode, filter, query)
+    }
+
+    /// Returns whether the new result should be revealed in the viewport.
+    fn update_localized(
+        &mut self,
+        lang: crate::i18n::Language,
+        stream: &ReconstructedStream,
+        mode: StreamViewMode,
+        filter: StreamDirFilter,
+        query: &str,
+    ) -> bool {
+        if self.key.as_ref().is_some_and(
+            |(revision, view_mode, direction, cached_lang, cached)| {
                 *revision == stream.revision
                     && *view_mode == mode
                     && *direction == filter
+                    && *cached_lang == lang
                     && cached == query
-            })
-        {
+            },
+        ) {
             return false;
         }
-        self.key = Some((stream.revision, mode, filter, query.to_owned()));
+        self.key = Some((stream.revision, mode, filter, lang, query.to_owned()));
         self.hits.clear();
         self.active = 0;
         self.invalid_hex = false;
@@ -928,7 +1010,7 @@ impl StreamSearch {
                     }
                 }
             } else {
-                format_turn_body_with_payload(data, |out, bytes| {
+                format_turn_body_with_payload(lang, data, |out, bytes| {
                     let start = out.len();
                     let text = format_utf8_text(bytes);
                     self.hits
@@ -993,7 +1075,7 @@ impl StreamSearch {
             if just_opened || (ime_active && input.lost_focus()) {
                 input.request_focus();
             }
-            reveal |= self.update(stream, state.mode, state.filter, &state.query);
+            reveal |= self.update_localized(lang, stream, state.mode, state.filter, &state.query);
             let count = self.hits.len();
             previous |= ui
                 .add_enabled(
@@ -1119,12 +1201,14 @@ struct TurnRenderCacheKey {
     stream_revision: u64,
     turn_index: usize,
     mode: StreamViewMode,
+    lang: crate::i18n::Language,
     wrap_width_bits: u32,
     row_start: usize,
     row_end: usize,
     search_query: String,
     active_hit: Option<(usize, usize)>,
     pixels_per_point_bits: u32,
+    font_image_size: [usize; 2],
 }
 
 #[derive(Clone)]
@@ -1136,6 +1220,8 @@ struct CachedTurnRender {
 #[derive(Default)]
 struct StreamRenderCache {
     revision: u64,
+    last_ppp_bits: u32,
+    last_font_image_size: [usize; 2],
     entries: HashMap<TurnRenderCacheKey, CachedTurnRender>,
 }
 
@@ -1143,7 +1229,7 @@ impl StreamRenderCache {
     fn get_or_build(
         ctx: &egui::Context,
         cache_id: Id,
-        key: TurnRenderCacheKey,
+        mut key: TurnRenderCacheKey,
         build: impl FnOnce() -> (egui::text::LayoutJob, Option<usize>),
     ) -> CachedTurnRender {
         let handle = ctx.data_mut(|data| {
@@ -1152,23 +1238,37 @@ impl StreamRenderCache {
         });
         {
             let mut cache = handle.lock().unwrap_or_else(|p| p.into_inner());
-            if cache.revision != key.stream_revision {
+            if cache.revision != key.stream_revision
+                || cache.last_ppp_bits != key.pixels_per_point_bits
+                || cache.last_font_image_size != key.font_image_size
+            {
                 cache.entries.clear();
                 cache.revision = key.stream_revision;
+                cache.last_ppp_bits = key.pixels_per_point_bits;
+                cache.last_font_image_size = key.font_image_size;
             } else if let Some(hit) = cache.entries.get(&key) {
                 return hit.clone();
             }
         }
         let (job, target_ccursor) = build();
-        let galley = ctx.fonts(|fonts| fonts.layout_job(job));
+        let (galley, actual_font_image_size) = ctx.fonts(|fonts| {
+            let galley = fonts.layout_job(job);
+            (galley, fonts.font_image_size())
+        });
+        key.font_image_size = actual_font_image_size;
         let entry = CachedTurnRender {
             galley,
             target_ccursor,
         };
         let mut cache = handle.lock().unwrap_or_else(|p| p.into_inner());
-        if cache.revision != key.stream_revision {
+        if cache.revision != key.stream_revision
+            || cache.last_ppp_bits != key.pixels_per_point_bits
+            || cache.last_font_image_size != key.font_image_size
+        {
             cache.entries.clear();
             cache.revision = key.stream_revision;
+            cache.last_ppp_bits = key.pixels_per_point_bits;
+            cache.last_font_image_size = key.font_image_size;
         } else if cache.entries.len() >= 64 {
             cache.entries.clear();
         }
@@ -1183,6 +1283,8 @@ impl StreamRenderCache {
             let mut cache = handle.lock().unwrap_or_else(|p| p.into_inner());
             cache.entries.clear();
             cache.revision = 0;
+            cache.last_ppp_bits = 0;
+            cache.last_font_image_size = [0, 0];
         }
     }
 }
@@ -1230,6 +1332,7 @@ fn active_hex_hit_position(turn: &StreamTurn, active_byte: usize) -> Option<(usi
 }
 
 fn build_hex_slice_layout<'a>(
+    lang: crate::i18n::Language,
     turn: &StreamTurn,
     row_range: Range<usize>,
     hits: impl Iterator<Item = (&'a Range<usize>, bool)>,
@@ -1299,7 +1402,11 @@ fn build_hex_slice_layout<'a>(
                         out.push('\n');
                     }
                     emitted = true;
-                    out.push_str(&format!("[缺失 {missing_bytes} 字节]"));
+                    if lang.is_en() {
+                        out.push_str(&format!("[Missing {missing_bytes} bytes]"));
+                    } else {
+                        out.push_str(&format!("[缺失 {missing_bytes} 字节]"));
+                    }
                 }
                 line_idx += 1;
             }
@@ -1319,7 +1426,7 @@ fn render_stream_hex(
     let mut layout = StreamTextLayout::new(11.0);
     let mut hits = hits.peekable();
     let mut offset = 0;
-    let body = format_turn_body_with_payload(turn, |out, bytes| {
+    let body = format_turn_body_with_payload(crate::i18n::Language::ZhCn, turn, |out, bytes| {
         append_hex_dump(out, bytes, |body, row, hex_start| {
             let row_start = offset + row.start;
             let row_end = offset + row.end;
@@ -1361,6 +1468,7 @@ pub(super) fn render_stream_view_with_offset(
     max_height: f32,
     display_id_offset: u64,
 ) -> Option<usize> {
+    let lang = crate::i18n::current(ui.ctx());
     let id_offset = if display_id_offset == 0 {
         0usize
     } else {
@@ -1372,9 +1480,13 @@ pub(super) fn render_stream_view_with_offset(
                 .all(|&id| id < usize::MAX - offset)
         }) else {
             ui.label(
-                egui::RichText::new("流追踪的帧号超出当前平台可显示范围")
-                    .small()
-                    .color(theme::MUTED),
+                egui::RichText::new(crate::i18n::t(
+                    lang,
+                    "Stream frame numbers exceed the displayable range on this platform",
+                    "流追踪的帧号超出当前平台可显示范围",
+                ))
+                .small()
+                .color(theme::MUTED),
             );
             return None;
         };
@@ -1534,6 +1646,7 @@ pub(super) fn render_stream_view_with_offset(
                         .clicked()
                     {
                         ui.ctx().copy_text(format_stream_copy_with_offset(
+                            lang,
                             stream,
                             state.mode,
                             state.filter,
@@ -1658,10 +1771,14 @@ pub(super) fn render_stream_view_with_offset(
                             );
                             if let Some(&first_id) = turn.frame_ids.first() {
                                 let label =
-                                    format_frame_ids_with_offset(&turn.frame_ids, id_offset);
+                                    format_frame_ids_with_offset(lang, &turn.frame_ids, id_offset);
                                 if ui
                                     .link(tabular_text_job(&label, 11.5, theme::ACCENT))
-                                    .on_hover_text("跳转到该帧详情")
+                                    .on_hover_text(crate::i18n::t(
+                                        lang,
+                                        "Jump to this frame",
+                                        "跳转到该帧详情",
+                                    ))
                                     .clicked()
                                 {
                                     jump_frame = Some(first_id);
@@ -1727,16 +1844,20 @@ pub(super) fn render_stream_view_with_offset(
                                                 row_start as f32 * hex_row_h,
                                             ));
                                         }
+                                        let font_image_size =
+                                            ui.ctx().fonts(|f| f.font_image_size());
                                         let key = TurnRenderCacheKey {
                                             stream_revision: stream.revision,
                                             turn_index,
                                             mode: StreamViewMode::HexDump,
+                                            lang,
                                             wrap_width_bits: f32::INFINITY.to_bits(),
                                             row_start,
                                             row_end,
                                             search_query: cache_query,
                                             active_hit,
                                             pixels_per_point_bits: ppp_bits,
+                                            font_image_size,
                                         };
                                         let cached = StreamRenderCache::get_or_build(
                                             ui.ctx(),
@@ -1744,6 +1865,7 @@ pub(super) fn render_stream_view_with_offset(
                                             key,
                                             || {
                                                 build_hex_slice_layout(
+                                                    lang,
                                                     turn,
                                                     row_start..row_end,
                                                     turn_matches(search.as_ref(), turn_index),
@@ -1785,20 +1907,27 @@ pub(super) fn render_stream_view_with_offset(
                             }
                         } else {
                             let wrap_width = ui.available_width();
+                            let font_image_size = ui.ctx().fonts(|f| f.font_image_size());
                             let key = TurnRenderCacheKey {
                                 stream_revision: stream.revision,
                                 turn_index,
                                 mode: StreamViewMode::Utf8Text,
+                                lang,
                                 wrap_width_bits: wrap_width.to_bits(),
                                 row_start: 0,
                                 row_end: 0,
                                 search_query: cache_query,
                                 active_hit,
                                 pixels_per_point_bits: ppp_bits,
+                                font_image_size,
                             };
                             let cached =
                                 StreamRenderCache::get_or_build(ui.ctx(), cache_id, key, || {
-                                    let body = format_turn_body(turn, StreamViewMode::Utf8Text);
+                                    let body = format_turn_body_localized(
+                                        lang,
+                                        turn,
+                                        StreamViewMode::Utf8Text,
+                                    );
                                     let mut layout = StreamTextLayout::new(11.5);
                                     for (bytes, active) in
                                         turn_matches(search.as_ref(), turn_index)
@@ -2571,5 +2700,66 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         }]);
         assert_eq!(active(), 1);
+    }
+
+    #[test]
+    fn stream_render_cache_invalidates_on_zoom_and_font_atlas_resize() {
+        let req = b"GET /atlas HTTP/1.1\r\nHost: stream-cache.local\r\n\r\n";
+        let f1 = tcp_packet(false, 0x18, 10, 1, req);
+        let key = inspect_transport(1, &f1).unwrap().flow_key(0, 0);
+        let mut session = Session::new_live(SourceMetadata {
+            backend: "atlas cache".into(),
+            interface: None,
+            clock: None,
+        })
+        .unwrap();
+        session.append_live(vec![make_obs(1, f1)]).unwrap();
+        let stream = reconstruct_stream(&session, key, &[0]);
+
+        let ctx = egui::Context::default();
+        theme::install_numeric_font(&ctx);
+
+        for (zoom, burst_size) in [(1.0_f32, 24.0_f32), (1.1, 48.0), (1.2, 68.0), (1.1, 80.0)] {
+            ctx.set_zoom_factor(zoom);
+            for pass in 0..2 {
+                let out = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(520.0, 420.0))),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            if pass == 1 {
+                                let _ = ui.painter().layout_no_wrap(
+                                    "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz!@#$%^&*()"
+                                        .into(),
+                                    FontId::proportional(burst_size),
+                                    theme::INK,
+                                );
+                            }
+                            let _ = render_stream_view(ui, "atlas-cache-stream", &stream, 200.0);
+                        });
+                    },
+                );
+                let turn_shape = out
+                    .shapes
+                    .iter()
+                    .find_map(|s| match &s.shape {
+                        egui::Shape::Text(t) if t.galley.text().contains("GET /atlas") => {
+                            Some(&t.galley)
+                        }
+                        _ => None,
+                    })
+                    .expect("rendered stream turn galley");
+                let fresh = ctx.fonts(|f| f.layout_job((*turn_shape.job).clone()));
+                for (got_row, exp_row) in turn_shape.rows.iter().zip(&fresh.rows) {
+                    let got_uvs: Vec<_> =
+                        got_row.visuals.mesh.vertices.iter().map(|v| v.uv).collect();
+                    let exp_uvs: Vec<_> =
+                        exp_row.visuals.mesh.vertices.iter().map(|v| v.uv).collect();
+                    assert_eq!(got_uvs, exp_uvs, "stale stream galley UVs at zoom={zoom}");
+                }
+            }
+        }
     }
 }

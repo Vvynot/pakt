@@ -616,7 +616,16 @@ fn split_endpoint_port(endpoint: &str) -> (&str, Option<&str>) {
 
 /// Hide identical endpoint/port pairs already painted in the `源 → 目的` column
 /// so the summary lane stays crisp and never repeats IP + port twice.
+#[cfg(test)]
 fn concise_summary<'a>(summary: &'a str, endpoints: (&str, &str)) -> &'a str {
+    concise_summary_for_lang(crate::i18n::Language::ZhCn, summary, endpoints)
+}
+
+fn concise_summary_for_lang<'a>(
+    lang: crate::i18n::Language,
+    summary: &'a str,
+    endpoints: (&str, &str),
+) -> &'a str {
     let (a, b) = endpoints;
     if a.is_empty() || b.is_empty() {
         return summary;
@@ -659,7 +668,11 @@ fn concise_summary<'a>(summary: &'a str, endpoints: (&str, &str)) -> &'a str {
             {
                 let trimmed = rest.trim_start();
                 return if trimmed.is_empty() {
-                    if proto == "UDP " { "UDP 数据报" } else { "TCP 报文" }
+                    if proto == "UDP " {
+                        crate::i18n::t(lang, "UDP Datagram", "UDP 数据报")
+                    } else {
+                        crate::i18n::t(lang, "TCP Segment", "TCP 报文")
+                    }
                 } else {
                     trimmed
                 };
@@ -1168,7 +1181,7 @@ fn packet_row(
     });
     if let Some(summary) = summary {
         let hint = RowSummaryHint {
-            smart_tag: Some(concise_summary(summary_text, endpoints)),
+            smart_tag: Some(concise_summary_for_lang(lang, summary_text, endpoints)),
             ..hint
         };
         paint_smart_summary(&painter, summary, hint, selected, widths.stack_endpoints);
@@ -1338,7 +1351,7 @@ fn packet_row(
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     hover_card::show_around_row(&response, ui.clip_rect(), || {
         let captured_detail = format_captured_detail(lang, captured_len);
-        let clean = concise_summary(summary_text, endpoints);
+        let clean = concise_summary_for_lang(lang, summary_text, endpoints);
         let detail_line = match hint.l7_badge {
             Some((badge, _)) if !badge.is_empty() && !clean.starts_with(badge) => {
                 format!("{badge} · {clean}")
@@ -1363,15 +1376,24 @@ pub(super) fn analysis_row(
     evidence_count: usize,
     selected: bool,
 ) -> bool {
+    let lang = crate::i18n::current(ui.ctx());
     let size = Vec2::new(visible_width(ui), ANALYSIS_ROW_HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let evidence = format!("{} 帧", theme::grouped_u64(evidence_count as u64));
+    let evidence = if lang.is_en() {
+        format!("{} frames", theme::grouped_u64(evidence_count as u64))
+    } else {
+        format!("{} 帧", theme::grouped_u64(evidence_count as u64))
+    };
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
             true,
             selected,
-            format!("{primary}，{secondary}，{evidence}"),
+            if lang.is_en() {
+                format!("{primary}, {secondary}, {evidence}")
+            } else {
+                format!("{primary}，{secondary}，{evidence}")
+            },
         )
     });
     let painter = ui.painter_at(rect);
@@ -1461,11 +1483,19 @@ pub(super) fn analysis_row(
         Align::Max,
     );
     response.context_menu(|ui| {
-        if ui.add(theme::controls::menu_item("复制对象摘要")).clicked() {
+        let lang = crate::i18n::current(ui.ctx());
+        if ui
+            .add(theme::controls::menu_item(crate::i18n::t(
+                lang,
+                "Copy Summary",
+                "复制对象摘要",
+            )))
+            .clicked()
+        {
             theme::copy_with_toast(
                 ui.ctx(),
                 format!("{primary}\n{secondary}\n{evidence}"),
-                "已复制对象摘要",
+                crate::i18n::t(lang, "Copied summary", "已复制对象摘要"),
             );
             ui.close_menu();
         }
@@ -1514,30 +1544,23 @@ struct CachedElidedLine {
     width_q: u32,
     font_size_bits: u32,
     font_family: egui::FontFamily,
-    color: Color32,
     ppp_bits: u32,
-    galley: Option<std::sync::Arc<egui::Galley>>,
+    abbreviated: Option<std::sync::Arc<str>>,
 }
 
 #[derive(Default)]
 struct MiddleElideCache {
+    last_ppp_bits: u32,
     entries: std::collections::HashMap<u64, CachedElidedLine>,
 }
 
-fn middle_elide_hash(
-    value: &str,
-    width_q: u32,
-    font: &FontId,
-    color: Color32,
-    ppp_bits: u32,
-) -> u64 {
+fn middle_elide_hash(value: &str, width_q: u32, font: &FontId, ppp_bits: u32) -> u64 {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hasher = DefaultHasher::new();
     value.hash(&mut hasher);
     width_q.hash(&mut hasher);
     font.size.to_bits().hash(&mut hasher);
     font.family.hash(&mut hasher);
-    color.hash(&mut hasher);
     ppp_bits.hash(&mut hasher);
     hasher.finish()
 }
@@ -1555,36 +1578,40 @@ pub(super) fn middle_elided_line(
     let width_q = (rect.width() * 4.0).floor().max(0.0) as u32;
     let max_width = width_q as f32 * 0.25;
     let ppp_bits = painter.ctx().pixels_per_point().to_bits();
-    let hash = middle_elide_hash(value, width_q, font, color, ppp_bits);
+    let hash = middle_elide_hash(value, width_q, font, ppp_bits);
     let cache_id = egui::Id::new("packet-list-middle-elide-cache");
     let handle = painter.ctx().data_mut(|data| {
         data.get_temp_mut_or_default::<std::sync::Arc<std::sync::Mutex<MiddleElideCache>>>(cache_id)
             .clone()
     });
     let cached = {
-        let cache = handle.lock().unwrap_or_else(|p| p.into_inner());
+        let mut cache = handle.lock().unwrap_or_else(|p| p.into_inner());
+        if cache.last_ppp_bits != ppp_bits {
+            cache.entries.clear();
+            cache.last_ppp_bits = ppp_bits;
+        }
         cache.entries.get(&hash).and_then(|entry| {
             (entry.text.as_ref() == value
                 && entry.width_q == width_q
                 && entry.font_size_bits == font.size.to_bits()
                 && entry.font_family == font.family
-                && entry.color == color
                 && entry.ppp_bits == ppp_bits)
-                .then(|| entry.galley.clone())
+                .then(|| entry.abbreviated.clone())
         })
     };
     let galley = match cached {
-        Some(Some(galley)) => galley,
+        Some(Some(text)) => painter.layout_no_wrap(text.as_ref().to_owned(), font.clone(), color),
         Some(None) => return,
         None => {
+            let full_arc: std::sync::Arc<str> = std::sync::Arc::from(value);
             let full = painter.layout_no_wrap(value.to_owned(), font.clone(), color);
-            let computed = if full.size().x <= max_width {
-                Some(full)
+            let (abbreviated, computed) = if full.size().x <= max_width {
+                (Some(std::sync::Arc::clone(&full_arc)), Some(full))
             } else {
                 let ellipsis = painter.layout_no_wrap("…".into(), font.clone(), color);
                 let usable = max_width - ellipsis.size().x - 1.0;
                 if usable <= 0.0 {
-                    None
+                    (None, None)
                 } else {
                     // Addresses that share a subnet often only differ at the end.
                     let glyphs = &full.rows[0].glyphs;
@@ -1597,7 +1624,7 @@ pub(super) fn middle_elided_line(
                         .rev()
                         .take_while(|glyph| full.size().x - glyph.pos.x <= usable * 0.64)
                         .count();
-                    let abbreviated: String = glyphs[..prefix_end]
+                    let abbreviated_str: String = glyphs[..prefix_end]
                         .iter()
                         .map(|glyph| glyph.chr)
                         .chain(std::iter::once('…'))
@@ -1607,23 +1634,27 @@ pub(super) fn middle_elided_line(
                                 .map(|glyph| glyph.chr),
                         )
                         .collect();
-                    Some(painter.layout_no_wrap(abbreviated, font.clone(), color))
+                    let galley =
+                        painter.layout_no_wrap(abbreviated_str.clone(), font.clone(), color);
+                    (Some(std::sync::Arc::from(abbreviated_str)), Some(galley))
                 }
             };
             let mut cache = handle.lock().unwrap_or_else(|p| p.into_inner());
-            if cache.entries.len() >= 512 {
+            if cache.last_ppp_bits != ppp_bits {
+                cache.entries.clear();
+                cache.last_ppp_bits = ppp_bits;
+            } else if cache.entries.len() >= 512 {
                 cache.entries.clear();
             }
             cache.entries.insert(
                 hash,
                 CachedElidedLine {
-                    text: std::sync::Arc::from(value),
+                    text: full_arc,
                     width_q,
                     font_size_bits: font.size.to_bits(),
                     font_family: font.family.clone(),
-                    color,
                     ppp_bits,
-                    galley: computed.clone(),
+                    abbreviated,
                 },
             );
             let Some(galley) = computed else {
@@ -2722,5 +2753,123 @@ mod tests {
             &s.shape,
             egui::Shape::Rect(r) if r.fill == theme::ERROR_SURFACE || r.fill == flash_wash
         )));
+    }
+
+    #[test]
+    fn middle_elided_line_keeps_fresh_atlas_uvs_across_zoom_and_cjk_atlas_repacks() {
+        let ctx = egui::Context::default();
+        let mut style = (*ctx.style()).clone();
+        theme::configure(&mut style);
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        crate::platform::configure_fonts(&cc, &mut style);
+        theme::install_numeric_font(&ctx);
+        ctx.set_style(style);
+
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 240.0));
+        let font = theme::numeric(12.5);
+        let long_ep = "2001:db8:85a3:1111:2222:8a2e:370:7334 → 2001:db8:85a3::1:443";
+        let short_ep = "192.168.1.10:54321";
+        let elided_rect = Rect::from_min_size(Pos2::new(16.0, 20.0), Vec2::new(112.0, 24.0));
+        let full_rect = Rect::from_min_size(Pos2::new(16.0, 56.0), Vec2::new(220.0, 24.0));
+
+        let transitions = [
+            (1.0_f32, "源 → 目的 · 界面和文字大小 · 100%", 28.0_f32),
+            (
+                1.1_f32,
+                "实时抓包、拓扑关系与协议深度解析 · 远端采集代理服务启动与监听",
+                44.0_f32,
+            ),
+            (
+                1.2_f32,
+                "双向传输流重组载荷检索离线分页缓存清理错误重传乱序窗口探测告警",
+                64.0_f32,
+            ),
+            (
+                1.1_f32,
+                "切换回百分之一百一十缩放并验证纹理图集坐标始终与最新排版一致",
+                76.0_f32,
+            ),
+        ];
+
+        let mut initial_atlas_area = None;
+        let mut max_atlas_area = 0usize;
+
+        for (zoom, cjk_burst, burst_size) in transitions {
+            ctx.set_zoom_factor(zoom);
+            // Run two passes per zoom step so both cache-miss and cache-hit paths execute,
+            // injecting new CJK + large glyphs on the second pass to force FontImage growth.
+            for pass in 0..2 {
+                let out = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            if pass == 1 {
+                                let _ = ui.painter().layout_no_wrap(
+                                    format!(
+                                        "{cjk_burst} ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz"
+                                    ),
+                                    FontId::proportional(burst_size),
+                                    theme::INK,
+                                );
+                            }
+                            middle_elided_line(
+                                ui.painter(),
+                                elided_rect,
+                                long_ep,
+                                &font,
+                                theme::INK,
+                            );
+                            middle_elided_line(
+                                ui.painter(),
+                                full_rect,
+                                short_ep,
+                                &font,
+                                theme::INK,
+                            );
+                        });
+                    },
+                );
+
+                let [w, h] = ctx.fonts(|f| f.font_image_size());
+                let area = w * h;
+                initial_atlas_area.get_or_insert(area);
+                max_atlas_area = max_atlas_area.max(area);
+
+                let mut checked = 0usize;
+                for clipped in &out.shapes {
+                    let egui::Shape::Text(text_shape) = &clipped.shape else {
+                        continue;
+                    };
+                    let rendered_text = text_shape.galley.text();
+                    if !rendered_text.contains("2001:") && rendered_text != short_ep {
+                        continue;
+                    }
+                    let fresh = ctx.fonts(|f| {
+                        f.layout_no_wrap(rendered_text.to_owned(), font.clone(), theme::INK)
+                    });
+                    assert_eq!(text_shape.galley.rows.len(), fresh.rows.len());
+                    for (got_row, exp_row) in text_shape.galley.rows.iter().zip(&fresh.rows) {
+                        let got_uvs: Vec<_> =
+                            got_row.visuals.mesh.vertices.iter().map(|v| v.uv).collect();
+                        let exp_uvs: Vec<_> =
+                            exp_row.visuals.mesh.vertices.iter().map(|v| v.uv).collect();
+                        assert_eq!(
+                            got_uvs, exp_uvs,
+                            "stale glyph UVs at zoom={zoom} pass={pass} for {rendered_text:?}"
+                        );
+                    }
+                    checked += 1;
+                }
+                assert_eq!(checked, 2, "both middle_elided_line shapes must render");
+            }
+        }
+
+        assert!(
+            max_atlas_area > initial_atlas_area.unwrap_or(0),
+            "font atlas must grow during CJK/large-glyph transitions to exercise UV repacking"
+        );
     }
 }

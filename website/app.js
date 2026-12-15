@@ -6,6 +6,7 @@
      ========================================================================= */
   var HTML_I18N_KEYS = {
     permMac: true,
+    permWin: true,
     permLinux: true,
     instSshDesc: true,
     instSourceDesc: true
@@ -20,7 +21,7 @@
       navArchitecture: 'Architecture',
       navInstall: 'Install',
       navGithub: 'GitHub',
-      versionPill: 'v0.21.14 · Open Source · Rust',
+      versionPill: 'v0.21.15 · Open Source · Rust',
       heroTitle: 'Inspect the wire at 120 fps.',
       heroSubtitle: 'Synchronized log timelines, interactive bipartite topology, and bounded-memory SQLite paged history — with zero-driver native packet capture on macOS, Windows, and Linux.',
       heroGithub: 'View on GitHub',
@@ -127,6 +128,7 @@
       matLinuxAttr: 'Socket & remote host view',
       matLinuxResident: 'Desktop & SSH Agent daemon',
       matNone: 'None',
+      matNoneNoNpcap: 'None (No Npcap)',
 
       tabSsh: 'Remote SSH Agent',
       tabSource: 'Build from Source',
@@ -135,9 +137,11 @@
       copyLabel: 'Copy',
       copiedLabel: 'Copied ✓',
       permHeading: 'Capture Permissions:',
+      secModelHeading: 'Security Model:',
+      dualLicenseHeading: 'Dual Licensed:',
       permReadMore: 'Read permissions guide →',
 
-      instMacTitle: 'macOS Desktop Bundle (Apple Silicon & Intel)',
+      instMacTitle: 'macOS (Apple Silicon) Desktop Bundle',
       instMacDesc: 'Download the latest release bundle or build locally with Metal GPU acceleration. Supports native PKTAP live capture with per-app attribution and a macOS Menu Bar monitor.',
       instMacCodeLabel: 'Build & run locally with Metal renderer',
       permMac: 'Live PKTAP / BPF capture requires privileged access to <code>/dev/bpf*</code> (or opening offline <code>.pcap</code> / <code>.pcapng</code> files with zero elevated permissions).',
@@ -145,12 +149,12 @@
       instWinTitle: 'Windows x64 Portable Package',
       instWinDesc: 'Zero-dependency portable archive with bundled SQLite and native Win32 System Tray. Uses Windows built-in PktMon L2 capture with automatic SIO_RCVALL fallback — no Npcap or WinPcap required.',
       instWinCodeLabel: 'PowerShell — inspect interfaces or launch desktop',
-      permWin: 'Run elevated (Administrator) when starting live PktMon L2 or raw socket capture. Offline PCAP / PCAPNG inspection runs as a standard user.',
+      permWin: '<code>Pakt.exe</code> requests UAC Administrator elevation on launch so live PktMon L2 and raw socket capture work immediately; <code>.\\tools\\pakt-cli.exe</code> runs unelevated for offline PCAP / PCAPNG inspection.',
 
       instLinuxTitle: 'Linux Native AF_PACKET TPACKET_V3',
       instLinuxDesc: 'High-throughput kernel ring-buffer capture with hardware/kernel nanosecond timestamps and zero root GUI execution via scoped Linux file capabilities.',
       instLinuxCodeLabel: 'Grant least-privilege capture capabilities & capture',
-      permLinux: 'Grant <code>cap_net_raw,cap_net_admin=eip</code> to the capture binary or agent so the desktop workbench never runs as root.',
+      permLinux: 'Grant <code>cap_net_raw=ep</code> to the capture binary or agent so the desktop workbench never runs as root.',
 
       instSshTitle: 'Remote Linux Capture Over SSH Stdio',
       instSshDesc: 'Deploy the lightweight <code>protocol-analyzer-agent</code> binary to a remote Linux host. Pakt tunnels framed telemetry and on-demand SQLite pages over standard SSH — zero open daemon ports or firewall rules.',
@@ -190,7 +194,7 @@
       navArchitecture: '架构设计',
       navInstall: '安装使用',
       navGithub: 'GitHub',
-      versionPill: 'v0.21.14 · 开源 · Rust 原生编写',
+      versionPill: 'v0.21.15 · 开源 · Rust 原生编写',
       heroTitle: '以 120 帧的速度，透视每一帧网络流量。',
       heroSubtitle: '同步对数时间线、交互式二分拓扑图、有界内存 SQLite 分页历史引擎 —— 零第三方内核驱动，原生支持 macOS、Windows 与 Linux 实时抓包分析。',
       heroGithub: '访问 GitHub',
@@ -298,6 +302,7 @@
       matLinuxAttr: '主机流视角与远端代理',
       matLinuxResident: '桌面工作台与 SSH Agent',
       matNone: '无需驱动',
+      matNoneNoNpcap: '无（无需 Npcap）',
 
       tabSsh: 'SSH 远端代理',
       tabSource: '从源码编译',
@@ -306,9 +311,11 @@
       copyLabel: '复制',
       copiedLabel: '已复制 ✓',
       permHeading: '抓包权限说明：',
+      secModelHeading: '安全模型：',
+      dualLicenseHeading: '双开源协议：',
       permReadMore: '查看完整权限指南 →',
 
-      instMacTitle: 'macOS 桌面安装包（Apple Silicon & Intel）',
+      instMacTitle: 'macOS (Apple Silicon) 桌面安装包',
       instMacDesc: '下载最新发行版应用包，或在本地启用 Metal GPU 渲染构建。原生支持 PKTAP 逐进程实时抓包与菜单栏常驻监控。',
       instMacCodeLabel: '本地启用 Metal 渲染构建并运行',
       permMac: '实时 PKTAP / BPF 捕获需要访问 <code>/dev/bpf*</code> 的特权权限；打开离线 <code>.pcap</code> / <code>.pcapng</code> 文件无需任何提权。',
@@ -316,12 +323,12 @@
       instWinTitle: 'Windows x64 便携压缩包',
       instWinDesc: '零外部依赖的便携版，内置 SQLite 与原生 Win32 系统托盘。优先调用系统内置 PktMon L2 抓包并自动兼容 SIO_RCVALL，彻底告别 Npcap。',
       instWinCodeLabel: 'PowerShell — 查看网卡或启动桌面工作台',
-      permWin: '发起实时 PktMon L2 或原始套接字捕获时需以管理员身份运行；离线 PCAP / PCAPNG 分析普通用户即可使用。',
+      permWin: '<code>Pakt.exe</code> 启动时会请求 UAC 管理员提权以立即支持 PktMon L2 与原始套接字实时抓包；离线 PCAP / PCAPNG 分析可直接使用普通权限运行 <code>.\\tools\\pakt-cli.exe</code>。',
 
       instLinuxTitle: 'Linux 原生 AF_PACKET TPACKET_V3',
       instLinuxDesc: '基于内核环形缓冲区的高吞吐捕获与纳秒级时间戳，借助文件 Capabilities 权限实现免 root 运行桌面界面。',
       instLinuxCodeLabel: '授予最小化抓包权限并执行捕获',
-      permLinux: '为抓包二进制或代理授予 <code>cap_net_raw,cap_net_admin=eip</code> 即可，无需以 root 身份启动图形界面。',
+      permLinux: '为抓包二进制或代理授予 <code>cap_net_raw=ep</code> 即可，无需以 root 身份启动图形界面。',
 
       instSshTitle: '基于 SSH Stdio 的远端 Linux 捕获',
       instSshDesc: '将轻量级 <code>protocol-analyzer-agent</code> 部署到目标 Linux 服务器。Pakt 通过标准 SSH 通道传输分帧遥测与按需 SQLite 页面，无需开放任何 TCP 端口或防火墙规则。',
@@ -1427,11 +1434,13 @@
           state.hoverNode = { kind: kind, id: id };
           state.hoverEdge = null;
           updateTopologyHighlights();
+          ensureLoopRunning();
         });
 
         card.addEventListener('mouseleave', function () {
           state.hoverNode = null;
           updateTopologyHighlights();
+          ensureLoopRunning();
         });
 
         card.addEventListener('click', function () {
@@ -2040,6 +2049,7 @@
     updateTopologyMetricsAndSparklines();
     renderPacketList();
     renderTimeline();
+    ensureLoopRunning();
   }
 
   function switchWorkbenchTab(tabName) {
@@ -2069,14 +2079,33 @@
     } else if (tabName === 'diagnostics') {
       renderDiagnostics();
     }
+    ensureLoopRunning();
   }
 
   /* =========================================================================
      11. Main 60fps Animation Loop (Respects prefers-reduced-motion)
      ========================================================================= */
   var lastRafTime = 0;
+  var rafId = null;
+
+  function needsAnimationFrame() {
+    var targetScale = state.scale === 'log' ? 1 : 0;
+    var targetVeil = hasActiveFilter() ? 1 : 0;
+    var blendPending =
+      Math.abs(state.scaleBlend - targetScale) > 0.002 ||
+      Math.abs(state.veilBlend - targetVeil) > 0.002;
+    return (state.followLive && !prefersReducedMotion) || blendPending;
+  }
+
+  function ensureLoopRunning() {
+    if (rafId === null && needsAnimationFrame()) {
+      lastRafTime = 0;
+      rafId = requestAnimationFrame(tickLoop);
+    }
+  }
 
   function tickLoop(now) {
+    rafId = null;
     if (!lastRafTime) lastRafTime = now;
     var dt = Math.min(0.08, (now - lastRafTime) / 1000);
     lastRafTime = now;
@@ -2085,23 +2114,38 @@
     var targetScale = state.scale === 'log' ? 1 : 0;
     var targetVeil = hasActiveFilter() ? 1 : 0;
     var ease = prefersReducedMotion ? 1 : Math.min(1, dt * 11);
+    var blendChanged = false;
     var animDirty = false;
 
     if (Math.abs(state.scaleBlend - targetScale) > 0.002) {
       state.scaleBlend += (targetScale - state.scaleBlend) * ease;
-      animDirty = true;
-    } else {
+      blendChanged = true;
+      if (Math.abs(state.scaleBlend - targetScale) <= 0.002) {
+        state.scaleBlend = targetScale;
+      } else {
+        animDirty = true;
+      }
+    } else if (state.scaleBlend !== targetScale) {
       state.scaleBlend = targetScale;
+      blendChanged = true;
     }
 
     if (Math.abs(state.veilBlend - targetVeil) > 0.002) {
       state.veilBlend += (targetVeil - state.veilBlend) * ease;
-      animDirty = true;
-    } else {
+      blendChanged = true;
+      if (Math.abs(state.veilBlend - targetVeil) <= 0.002) {
+        state.veilBlend = targetVeil;
+      } else {
+        animDirty = true;
+      }
+    } else if (state.veilBlend !== targetVeil) {
       state.veilBlend = targetVeil;
+      blendChanged = true;
     }
 
-    if (state.followLive) {
+    var liveRunning = state.followLive && !prefersReducedMotion;
+
+    if (liveRunning) {
       state.subPhase += dt / SAMPLE_SECS;
       if (state.subPhase >= 1) {
         state.subPhase -= 1;
@@ -2138,11 +2182,15 @@
         }
       }
       renderTimeline();
-    } else if (animDirty) {
+    } else if (blendChanged) {
       renderTimeline();
     }
 
-    requestAnimationFrame(tickLoop);
+    if (liveRunning || animDirty) {
+      rafId = requestAnimationFrame(tickLoop);
+    } else {
+      lastRafTime = 0;
+    }
   }
 
   /* =========================================================================
@@ -2306,6 +2354,7 @@
         }
         updateTimelineBadges();
         renderTimeline();
+        ensureLoopRunning();
       });
     }
 
@@ -2322,6 +2371,7 @@
         updateTimelineBadges();
         renderTopologyEdges();
         renderTimeline();
+        ensureLoopRunning();
       });
     }
 
@@ -2335,6 +2385,7 @@
         seedHistoryAndPackets(state.sourceMode === 'file');
         applyFilterStateChange();
         updateTimelineBadges();
+        ensureLoopRunning();
       });
     }
 
@@ -2395,6 +2446,7 @@
           try { canvasWrap.setPointerCapture(ev.pointerId); } catch (_) {}
         }
         renderTimeline();
+        ensureLoopRunning();
       });
 
       canvasWrap.addEventListener('pointermove', function (ev) {
@@ -2405,6 +2457,7 @@
         }
         updateTimelineTooltip(pos.norm, pos.offsetX);
         renderTimeline();
+        ensureLoopRunning();
       });
 
       canvasWrap.addEventListener('pointerup', function () {
@@ -2531,7 +2584,7 @@
     updateTopologyHighlights();
     renderDiagnostics();
     renderTimeline();
-    requestAnimationFrame(tickLoop);
+    ensureLoopRunning();
   }
 
   if (document.readyState === 'loading') {

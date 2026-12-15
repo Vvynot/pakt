@@ -51,14 +51,28 @@ enum FlowUnavailable {
 }
 
 impl FlowUnavailable {
-    fn message(self) -> &'static str {
+    fn message(self, lang: crate::i18n::Language) -> &'static str {
         match self {
-            Self::Waiting => "等待当前报文列表更新。",
-            Self::OutsideList => "此报文已不在当前列表。调整时间范围或筛选后可查看同流报文。",
-            Self::RawReadFailed => "无法读取当前帧载荷。",
-            Self::UnsupportedFrame => {
-                "无法核实此报文的完整 TCP 或 UDP 端点。分片和暂不支持的扩展头也会跳过。"
-            }
+            Self::Waiting => crate::i18n::t(
+                lang,
+                "Waiting for the packet list to update.",
+                "等待当前报文列表更新。",
+            ),
+            Self::OutsideList => crate::i18n::t(
+                lang,
+                "This packet is outside the current list. Adjust the time range or filter to inspect flow peers.",
+                "此报文已不在当前列表。调整时间范围或筛选后可查看同流报文。",
+            ),
+            Self::RawReadFailed => crate::i18n::t(
+                lang,
+                "Unable to read this frame's payload.",
+                "无法读取当前帧载荷。",
+            ),
+            Self::UnsupportedFrame => crate::i18n::t(
+                lang,
+                "Unable to verify complete TCP or UDP endpoints for this packet. Fragments and unsupported extension headers are skipped.",
+                "无法核实此报文的完整 TCP 或 UDP 端点。分片和暂不支持的扩展头也会跳过。",
+            ),
         }
     }
 }
@@ -72,11 +86,11 @@ enum FlowDirection {
 
 #[allow(dead_code)]
 impl FlowDirection {
-    fn label(self) -> &'static str {
+    fn label(self, lang: crate::i18n::Language) -> &'static str {
         match self {
             Self::Forward => "A → B",
             Self::Reverse => "B → A",
-            Self::SameEndpoint => "同一端点",
+            Self::SameEndpoint => crate::i18n::t(lang, "Same endpoint", "同一端点"),
         }
     }
 }
@@ -506,7 +520,7 @@ impl Analyzer {
                         Err(reason) => {
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(reason.message())
+                                    egui::RichText::new(reason.message(lang))
                                         .small()
                                         .color(theme::MUTED),
                                 )
@@ -538,15 +552,36 @@ impl Analyzer {
                 .inner_margin(egui::Margin::symmetric(14, 4))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
+                    let lang = crate::i18n::current(ui.ctx());
                     if provider.is_local() {
                         let (rows, pending) = provider.local_flow_snapshot(packet_id);
                         if let Some(rows) = rows {
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(format!("邻近 {} 帧", rows.len())).small().color(theme::MUTED))
-                                    .on_hover_text("按抓包时间列出相同地址、端口和协议的双向报文。端口复用时可能包含多次连接。");
+                                let nearby_label = if lang.is_en() {
+                                    format!("{} nearby frames", rows.len())
+                                } else {
+                                    format!("邻近 {} 帧", rows.len())
+                                };
+                                ui.label(egui::RichText::new(nearby_label).small().color(theme::MUTED))
+                                    .on_hover_text(crate::i18n::t(
+                                        lang,
+                                        "Lists bidirectional packets with the same addresses, ports, and protocol in capture order. Port reuse may include multiple connections.",
+                                        "按抓包时间列出相同地址、端口和协议的双向报文。端口复用时可能包含多次连接。",
+                                    ));
                                 if provider.flow_can_refresh(packet_id) {
-                                    refresh = ui.add_enabled(!pending, theme::compact_button(if pending { "更新中…" } else { "更新" }))
-                                        .on_hover_text("查找录制中新到的同流报文").clicked();
+                                    let btn_label = if pending {
+                                        crate::i18n::t(lang, "Refreshing…", "更新中…")
+                                    } else {
+                                        crate::i18n::t(lang, "Refresh", "更新")
+                                    };
+                                    refresh = ui
+                                        .add_enabled(!pending, theme::compact_button(btn_label))
+                                        .on_hover_text(crate::i18n::t(
+                                            lang,
+                                            "Check for newly captured packets in this flow",
+                                            "查找录制中新到的同流报文",
+                                        ))
+                                        .clicked();
                                 }
                             });
                             clicked = neighbor_list::show(ui, rows, packet_id, packet.generation);
@@ -555,7 +590,12 @@ impl Analyzer {
                                 ui,
                                 ("paged-flow-error", packet_id),
                                 &theme::UiIssue {
-                                    title: "无法读取同流报文".into(),
+                                    title: crate::i18n::t(
+                                        lang,
+                                        "Unable to read flow packets",
+                                        "无法读取同流报文",
+                                    )
+                                    .into(),
                                     guidance: None,
                                     technical_detail: Some(error.clone()),
                                 },
@@ -563,9 +603,13 @@ impl Analyzer {
                             );
                         } else if pending {
                             ui.label(
-                                egui::RichText::new("正在检索同流报文…")
-                                    .small()
-                                    .color(theme::MUTED),
+                                egui::RichText::new(crate::i18n::t(
+                                    lang,
+                                    "Searching packets in this flow…",
+                                    "正在检索同流报文…",
+                                ))
+                                .small()
+                                .color(theme::MUTED),
                             );
                         }
                     }
@@ -582,6 +626,7 @@ impl Analyzer {
     }
 
     fn render_frame_stream_preview(&self, ui: &mut Ui, packet: &DetailSnapshot) {
+        let lang = crate::i18n::current(ui.ctx());
         let raw = match &packet.raw {
             Ok(raw) => raw,
             Err(error) => {
@@ -589,7 +634,12 @@ impl Analyzer {
                     ui,
                     ("frame-payload-error", packet.index),
                     &theme::UiIssue {
-                        title: "无法读取单帧载荷".into(),
+                        title: crate::i18n::t(
+                            lang,
+                            "Unable to read frame payload",
+                            "无法读取单帧载荷",
+                        )
+                        .into(),
                         guidance: None,
                         technical_detail: Some(error.clone()),
                     },
@@ -598,13 +648,15 @@ impl Analyzer {
                 return;
             }
         };
+        let frame_label = if lang.is_en() {
+            format!("Frame payload · #{}", self.remote_packet_id(packet.index))
+        } else {
+            format!("单帧载荷 · #{}", self.remote_packet_id(packet.index))
+        };
         ui.label(
-            egui::RichText::new(format!(
-                "单帧载荷 · #{}",
-                self.remote_packet_id(packet.index)
-            ))
-            .small()
-            .color(theme::MUTED),
+            egui::RichText::new(frame_label)
+                .small()
+                .color(theme::MUTED),
         );
         let cache_id = ui.make_persistent_id("single-frame-stream-cache");
         let key = single_frame_stream_key(packet, raw);
@@ -638,7 +690,7 @@ impl Analyzer {
             );
         } else {
             ui.label(
-                egui::RichText::new(FlowUnavailable::UnsupportedFrame.message())
+                egui::RichText::new(FlowUnavailable::UnsupportedFrame.message(lang))
                     .small()
                     .color(theme::MUTED),
             );
@@ -703,35 +755,75 @@ fn nearest_first(window: &[usize], anchor: usize) -> Vec<usize> {
 }
 
 fn render_flow_coverage(ui: &mut Ui, scan: &Scan, selection: bool, anchor_omitted: bool) {
-    let message = format!("已检查 {} / {} 帧", scan.examined, scan.total);
+    let lang = crate::i18n::current(ui.ctx());
+    let message = if lang.is_en() {
+        format!("Checked {} / {} frames", scan.examined, scan.total)
+    } else {
+        format!("已检查 {} / {} 帧", scan.examined, scan.total)
+    };
     let headers_only = scan.deferred.len() + usize::from(anchor_omitted);
     let partial = scan.examined < scan.total || scan.skipped != 0 || headers_only != 0;
     let scope = if selection {
-        "选区列表"
+        crate::i18n::t(lang, "Selection", "选区列表")
     } else {
-        "视窗列表"
+        crate::i18n::t(lang, "Viewport", "视窗列表")
     };
-    let scope_note = format!("{scope} · 接口 {}", scan.key.interface);
+    let scope_note = if lang.is_en() {
+        format!("{scope} · iface {}", scan.key.interface)
+    } else {
+        format!("{scope} · 接口 {}", scan.key.interface)
+    };
     let note = if scan.key.protocol == TransportProtocol::Tcp {
-        "端口复用可能包含多次 TCP 连接"
+        crate::i18n::t(
+            lang,
+            "Port reuse may include multiple TCP connections",
+            "端口复用可能包含多次 TCP 连接",
+        )
     } else {
-        "按双向 IP 和端口归组"
+        crate::i18n::t(
+            lang,
+            "Grouped by bidirectional IP and port",
+            "按双向 IP 和端口归组",
+        )
     };
-    let mut detail = format!(
-        "A  {}\nB  {}\n{note}\n{scope}内共 {} 条候选报文",
-        scan.key.a, scan.key.b, scan.total
-    );
+    let mut detail = if lang.is_en() {
+        format!(
+            "A  {}\nB  {}\n{note}\n{} candidate packets in {scope}",
+            scan.key.a, scan.key.b, scan.total
+        )
+    } else {
+        format!(
+            "A  {}\nB  {}\n{note}\n{scope}内共 {} 条候选报文",
+            scan.key.a, scan.key.b, scan.total
+        )
+    };
     if scan.candidates.len() < scan.total {
-        detail.push_str("，最多查看选中帧前后各 128 条");
+        detail.push_str(crate::i18n::t(
+            lang,
+            " (up to 128 packets before and after selected frame)",
+            "，最多查看选中帧前后各 128 条",
+        ));
     }
     if scan.byte_limit {
-        detail.push_str("\n已达到 4 MiB 原始字节读取上限");
+        detail.push_str(crate::i18n::t(
+            lang,
+            "\nReached 4 MiB raw-byte read limit",
+            "\n已达到 4 MiB 原始字节读取上限",
+        ));
     }
     if scan.skipped != 0 {
-        detail.push_str(&format!("\n{} 条候选无法核实原始字节", scan.skipped));
+        if lang.is_en() {
+            detail.push_str(&format!("\n{} candidates could not verify raw bytes", scan.skipped));
+        } else {
+            detail.push_str(&format!("\n{} 条候选无法核实原始字节", scan.skipped));
+        }
     }
     if headers_only != 0 {
-        detail.push_str(&format!("\n{headers_only} 帧仅检查了报文头"));
+        if lang.is_en() {
+            detail.push_str(&format!("\n{headers_only} frames inspected headers only"));
+        } else {
+            detail.push_str(&format!("\n{headers_only} 帧仅检查了报文头"));
+        }
     }
 
     // Single-line, non-wrapping status bar with tabular numerals so live scanning
@@ -741,8 +833,12 @@ fn render_flow_coverage(ui: &mut Ui, scan: &Scan, selection: bool, anchor_omitte
         ui.add(egui::Label::new(tabular_text_job(&message, 11.5, theme::INK)).truncate())
             .on_hover_text(&detail);
         if partial {
-            ui.label(egui::RichText::new("部分覆盖").small().color(theme::ALERT))
-                .on_hover_text(&detail);
+            ui.label(
+                egui::RichText::new(crate::i18n::t(lang, "Partial", "部分覆盖"))
+                    .small()
+                    .color(theme::ALERT),
+            )
+            .on_hover_text(&detail);
         }
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             ui.add(egui::Label::new(tabular_text_job(&scope_note, 11.5, theme::MUTED)).truncate())

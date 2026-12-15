@@ -146,6 +146,30 @@ pub enum UnknownField {
     Direction,
 }
 
+pub(crate) trait ProjectedGroupExt {
+    fn label_localized(&self, lang: crate::i18n::Language) -> String;
+}
+
+impl ProjectedGroupExt for protocol_analyzer_paged_history::membership::Group {
+    fn label_localized(&self, lang: crate::i18n::Language) -> String {
+        if !lang.is_en() {
+            return self.label();
+        }
+        match self {
+            Self::Application(s) => format!("App {s}"),
+            Self::First(ip) => format!("Side A {ip}"),
+            Self::Second(ip) => format!("Side B {ip}"),
+            Self::Pair(a, b) => format!("{a} ↔ {b}"),
+            Self::MissingFirst => "Side A missing".into(),
+            Self::MissingSecond => "Side B missing".into(),
+            Self::Protocol(p) => format!(
+                "Protocol {}",
+                crate::theme::protocol_display_label_localized(lang, p)
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FilterPredicate {
     Projected(protocol_analyzer_paged_history::membership::Group),
@@ -312,15 +336,25 @@ impl DecodedField {
     }
 
     pub(crate) fn read(text: &str) -> Option<(Self, String, String)> {
+        Self::read_localized(text, crate::i18n::Language::ZhCn)
+    }
+
+    pub(crate) fn read_localized(
+        text: &str,
+        lang: crate::i18n::Language,
+    ) -> Option<(Self, String, String)> {
         if let Some(node) = TopologyExclusion::read(text) {
             return Some(match node {
                 TopologyExclusion::Process(name) => (
                     Self::TopologyProcess,
                     String::new(),
-                    name.unwrap_or("未归属流量").to_owned(),
+                    name.unwrap_or(crate::i18n::t(lang, "Unattributed", "未归属流量"))
+                        .to_owned(),
                 ),
                 TopologyExclusion::Host(ip) => (Self::TopologyHost, String::new(), ip.to_string()),
-                TopologyExclusion::Pair(a,b) => (Self::TopologyHost, String::new(), format!("{a} ↔ {b}")),
+                TopologyExclusion::Pair(a, b) => {
+                    (Self::TopologyHost, String::new(), format!("{a} ↔ {b}"))
+                }
             });
         }
         let (name, value): (String, String) =
@@ -328,35 +362,58 @@ impl DecodedField {
         Some((Self::from_name(&name)?, name, value))
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn label(self, name: &str) -> &'static str {
+        self.label_localized(name, crate::theme::thread_language())
+    }
+
+    pub(crate) fn label_localized(self, name: &str, lang: crate::i18n::Language) -> &'static str {
         match self {
-            Self::TlsSni => "服务器名称（TLS SNI）",
-            Self::HttpHost => "HTTP 主机",
-            Self::DnsQuery => "DNS 查询名称",
-            Self::TopologyProcess => "应用",
-            Self::TopologyHost => "主机",
+            Self::TlsSni => crate::i18n::t(lang, "Server Name (TLS SNI)", "服务器名称（TLS SNI）"),
+            Self::HttpHost => crate::i18n::t(lang, "HTTP Host", "HTTP 主机"),
+            Self::DnsQuery => crate::i18n::t(lang, "DNS Query Name", "DNS 查询名称"),
+            Self::TopologyProcess => crate::i18n::t(lang, "App", "应用"),
+            Self::TopologyHost => crate::i18n::t(lang, "Host", "主机"),
             Self::DnsRecord => match name {
-                "TYPE" => "DNS 记录类型",
-                "CLASS" => "DNS 记录类别",
-                "TTL" => "DNS 记录 TTL",
-                "RDLENGTH" => "DNS 记录数据长度",
-                "目标主机" | "目标主机 (Target)" => "DNS 目标主机",
-                "优先级 (Priority)" => "DNS SRV 优先级",
-                "权重 (Weight)" => "DNS SRV 权重",
-                "端口 (Port)" => "DNS SRV 端口",
-                _ => "DNS 记录数据",
+                "TYPE" => crate::i18n::t(lang, "DNS Record Type", "DNS 记录类型"),
+                "CLASS" => crate::i18n::t(lang, "DNS Record Class", "DNS 记录类别"),
+                "TTL" => crate::i18n::t(lang, "DNS Record TTL", "DNS 记录 TTL"),
+                "RDLENGTH" => crate::i18n::t(lang, "DNS Record Length", "DNS 记录数据长度"),
+                "目标主机" | "目标主机 (Target)" | "Target" => {
+                    crate::i18n::t(lang, "DNS Target Host", "DNS 目标主机")
+                }
+                "优先级 (Priority)" | "Priority" => {
+                    crate::i18n::t(lang, "DNS SRV Priority", "DNS SRV 优先级")
+                }
+                "权重 (Weight)" | "Weight" => {
+                    crate::i18n::t(lang, "DNS SRV Weight", "DNS SRV 权重")
+                }
+                "端口 (Port)" | "Port" => {
+                    crate::i18n::t(lang, "DNS SRV Port", "DNS SRV 端口")
+                }
+                _ => crate::i18n::t(lang, "DNS Record Data", "DNS 记录数据"),
             },
             Self::Wire => match name {
-                "EtherType" => "以太网类型",
-                "VLAN inner EtherType" => "内层以太网类型",
-                "IPv4 protocol" => "IPv4 上层协议",
-                "IPv6 next header" => "IPv6 下一个首部",
-                "ICMPv6 type" => "ICMPv6 类型",
-                "ARP sender protocol address" => "ARP 发送方 IP",
-                "ARP target protocol address" => "ARP 目标 IP",
-                "ARP sender hardware address" => "ARP 发送方 MAC",
-                "ARP target hardware address" => "ARP 目标 MAC",
-                _ => "ICMP 引用字段",
+                "EtherType" => crate::i18n::t(lang, "EtherType", "以太网类型"),
+                "VLAN inner EtherType" => {
+                    crate::i18n::t(lang, "Inner EtherType", "内层以太网类型")
+                }
+                "IPv4 protocol" => crate::i18n::t(lang, "IPv4 Protocol", "IPv4 上层协议"),
+                "IPv6 next header" => crate::i18n::t(lang, "IPv6 Next Header", "IPv6 下一个首部"),
+                "ICMPv6 type" => crate::i18n::t(lang, "ICMPv6 Type", "ICMPv6 类型"),
+                "ARP sender protocol address" => {
+                    crate::i18n::t(lang, "ARP Sender IP", "ARP 发送方 IP")
+                }
+                "ARP target protocol address" => {
+                    crate::i18n::t(lang, "ARP Target IP", "ARP 目标 IP")
+                }
+                "ARP sender hardware address" => {
+                    crate::i18n::t(lang, "ARP Sender MAC", "ARP 发送方 MAC")
+                }
+                "ARP target hardware address" => {
+                    crate::i18n::t(lang, "ARP Target MAC", "ARP 目标 MAC")
+                }
+                _ => crate::i18n::t(lang, "ICMP Quoted Field", "ICMP 引用字段"),
             },
         }
     }
@@ -1790,5 +1847,38 @@ mod tests {
                 .then_some(false)),
             None
         );
+    }
+
+    #[test]
+    fn projected_group_and_decoded_field_labels_localize_cleanly() {
+        use crate::i18n::Language;
+        use protocol_analyzer_paged_history::membership::Group;
+
+        let app = Group::Application("curl".into());
+        assert_eq!(app.label_localized(Language::En), "App curl");
+        assert_eq!(app.label_localized(Language::ZhCn), "应用 curl");
+
+        let first = Group::First("192.0.2.1".parse().unwrap());
+        assert_eq!(first.label_localized(Language::En), "Side A 192.0.2.1");
+        assert_eq!(first.label_localized(Language::ZhCn), "A 端 192.0.2.1");
+
+        assert_eq!(
+            Group::MissingSecond.label_localized(Language::En),
+            "Side B missing"
+        );
+        assert_eq!(
+            Group::MissingSecond.label_localized(Language::ZhCn),
+            "B 端地址缺失"
+        );
+
+        assert_eq!(
+            DecodedField::TlsSni.label_localized("TLS SNI", Language::En),
+            "Server Name (TLS SNI)"
+        );
+        assert_eq!(
+            DecodedField::TlsSni.label_localized("TLS SNI", Language::ZhCn),
+            "服务器名称（TLS SNI）"
+        );
+        assert_eq!(DecodedField::HttpHost.label(""), "HTTP 主机");
     }
 }

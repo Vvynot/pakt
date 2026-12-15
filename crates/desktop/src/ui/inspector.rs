@@ -2620,6 +2620,7 @@ impl FieldColumns {
         tree_has_focus: bool,
         bits_state: Option<bool>,
     ) -> (Response, bool) {
+        let lang = crate::i18n::current(ui.ctx());
         let (rect, p) = strip(ui, FIELD_HEIGHT);
         let row = rect.shrink2(Vec2::new(8.0, 0.5));
         let mut toggled_bits = false;
@@ -2632,11 +2633,16 @@ impl FieldColumns {
                 Sense::click(),
             );
             toggle_resp.widget_info(|| {
+                let field_name = display_field_name(lang, field, layer);
                 WidgetInfo::selected(
                     WidgetType::CollapsingHeader,
                     true,
                     bits_open,
-                    format!("位域：{}", display_field_name(field, layer)),
+                    if lang.is_en() {
+                        format!("Bitfields: {field_name}")
+                    } else {
+                        format!("位域：{field_name}")
+                    },
                 )
             });
             if toggle_resp.hovered() {
@@ -2648,9 +2654,9 @@ impl FieldColumns {
             let _ = toggle_resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(if bits_open {
-                    "折叠位域明细"
+                    crate::i18n::t(lang, "Collapse bitfield details", "折叠位域明细")
                 } else {
-                    "展开位域明细"
+                    crate::i18n::t(lang, "Expand bitfield details", "展开位域明细")
                 });
             Rect::from_min_max(Pos2::new(split_x, row.top()), row.max)
         } else {
@@ -2665,17 +2671,23 @@ impl FieldColumns {
             toggled_bits = true;
         }
         response.widget_info(|| {
+            let field_name = display_field_name(lang, field, layer);
+            let field_val = display_field_value_localized(lang, field);
             WidgetInfo::selected(
                 WidgetType::SelectableLabel,
                 true,
                 selected,
-                format!(
-                    "{}: {}，偏移 {}，长度 {}",
-                    display_field_name(field, layer),
-                    display_field_value(field),
-                    field.offset,
-                    field.len
-                ),
+                if lang.is_en() {
+                    format!(
+                        "{field_name}: {field_val}, offset {}, length {}",
+                        field.offset, field.len
+                    )
+                } else {
+                    format!(
+                        "{field_name}: {field_val}，偏移 {}，长度 {}",
+                        field.offset, field.len
+                    )
+                },
             )
         });
         let color = if selected || related {
@@ -2714,7 +2726,7 @@ impl FieldColumns {
         if response.has_focus() || (selected && tree_has_focus) {
             theme::focus(&p, row);
         }
-        let field_label = display_field_name(field, layer);
+        let field_label = display_field_name(lang, field, layer);
         label(
             &p,
             lane(
@@ -2729,12 +2741,16 @@ impl FieldColumns {
             color,
         );
         let value_rect = lane(rect, self.value, self.offset - 6.0);
-        let value = display_field_value(field);
+        let value = display_field_value_localized(lang, field);
         if response.hovered() {
             if let Some((port, service)) = port_annotation(field) {
-                response.clone().on_hover_text(format!(
-                    "端口 {port} 常用于 {service}。仅凭端口无法确认实际协议。"
-                ));
+                response.clone().on_hover_text(if lang.is_en() {
+                    format!(
+                        "Port {port} is commonly used for {service}. Port number alone does not confirm the protocol."
+                    )
+                } else {
+                    format!("端口 {port} 常用于 {service}。仅凭端口无法确认实际协议。")
+                });
             }
         }
         let font = FontId::monospace(theme::CAPTION_TEXT_SIZE - 0.5);
@@ -2775,6 +2791,7 @@ impl FieldColumns {
         is_last: bool,
         selected: bool,
     ) -> Response {
+        let lang = crate::i18n::current(ui.ctx());
         let (rect, p) = strip(ui, BIT_FIELD_HEIGHT);
         let row = rect.shrink2(Vec2::new(8.0, 0.5));
         let response = ui.interact(
@@ -2782,17 +2799,24 @@ impl FieldColumns {
             ui.make_persistent_id(("field-bit", parent_field, bit_index)),
             Sense::click(),
         );
-        let formatted_val = format_bit_value(bit, value);
-        let bit_label = display_bit_name(&bit.name, layer);
+        let formatted_val = format_bit_value(lang, bit, value);
+        let bit_label = display_bit_name(lang, &bit.name, layer);
         response.widget_info(|| {
             WidgetInfo::selected(
                 WidgetType::SelectableLabel,
                 true,
                 selected,
-                format!(
-                    "{}: {}，偏移 {}，长度 {}",
-                    bit_label, formatted_val, span.0, span.1
-                ),
+                if lang.is_en() {
+                    format!(
+                        "{}: {}, offset {}, length {}",
+                        bit_label, formatted_val, span.0, span.1
+                    )
+                } else {
+                    format!(
+                        "{}: {}，偏移 {}，长度 {}",
+                        bit_label, formatted_val, span.0, span.1
+                    )
+                },
             )
         });
         let bg = if selected {
@@ -2917,10 +2941,10 @@ fn bit_byte_span(parent: &source::Field, bit: &BitField) -> Option<(usize, usize
     Some((parent.offset + first_byte, last_byte - first_byte + 1))
 }
 
-fn format_bit_value(bit: &BitField, value: u64) -> String {
+fn format_bit_value(lang: crate::i18n::Language, bit: &BitField, value: u64) -> String {
     if bit.bit_len == 1 {
         if value == 1 {
-            "1 · 置位".to_owned()
+            crate::i18n::t(lang, "1 · Set", "1 · 置位").to_owned()
         } else {
             "0".to_owned()
         }
@@ -2932,8 +2956,8 @@ fn format_bit_value(bit: &BitField, value: u64) -> String {
     }
 }
 
-fn display_bit_name<'a>(name: &'a str, layer: &str) -> &'a str {
-    translated_field_name(name, layer)
+fn display_bit_name<'a>(lang: crate::i18n::Language, name: &'a str, layer: &str) -> &'a str {
+    translated_field_name(lang, name, layer)
 }
 
 fn linktype_label_localized(lang: crate::i18n::Language, linktype: u32) -> String {
@@ -2982,29 +3006,137 @@ fn layer_name_localized(
     theme::protocol_display_label_localized(lang, label).into_owned()
 }
 
-fn display_field_name<'a>(field: &'a source::Field, layer: &str) -> std::borrow::Cow<'a, str> {
+fn display_field_name<'a>(
+    lang: crate::i18n::Language,
+    field: &'a source::Field,
+    layer: &str,
+) -> std::borrow::Cow<'a, str> {
     use std::borrow::Cow;
     let full = field.name.as_str();
+    if full == "未解析字节" {
+        return Cow::Borrowed(crate::i18n::t(lang, "Unparsed bytes", "未解析字节"));
+    }
     if let Some(index) = full.strip_prefix("VLAN tag ") {
-        return Cow::Owned(format!("VLAN 标签 {index}"));
+        return if lang.is_en() {
+            Cow::Borrowed(full)
+        } else {
+            Cow::Owned(format!("VLAN 标签 {index}"))
+        };
     }
     if let Some(opt) = full.strip_prefix("TCP option: ") {
-        return Cow::Owned(format!("选项: {opt}"));
+        return if lang.is_en() {
+            Cow::Owned(format!("Option: {opt}"))
+        } else {
+            Cow::Owned(format!("选项: {opt}"))
+        };
     }
     if let Some(hdr) = full.strip_prefix("HTTP Header: ") {
-        return Cow::Borrowed(if hdr.eq_ignore_ascii_case("Host") {
-            "主机"
+        return if lang.is_en() {
+            Cow::Borrowed(hdr)
         } else {
-            hdr
-        });
+            Cow::Borrowed(if hdr.eq_ignore_ascii_case("Host") {
+                "主机"
+            } else {
+                hdr
+            })
+        };
     }
     if let Some((_, suffix)) = full.split_once("DNS QNAME") {
-        return Cow::Owned(format!("查询名称{suffix}"));
+        return if lang.is_en() {
+            Cow::Owned(format!("Query Name{suffix}"))
+        } else {
+            Cow::Owned(format!("查询名称{suffix}"))
+        };
     }
-    Cow::Borrowed(translated_field_name(full, layer))
+    Cow::Borrowed(translated_field_name(lang, full, layer))
 }
 
-fn translated_field_name<'a>(full: &'a str, layer: &str) -> &'a str {
+fn translated_field_name<'a>(lang: crate::i18n::Language, full: &'a str, layer: &str) -> &'a str {
+    if lang.is_en() {
+        return match full {
+            "未解析字节" => "Unparsed bytes",
+            "UDP length" => "Length",
+            "UDP checksum" => "Checksum",
+            "UDP payload" => "Payload",
+            "UDP source port" | "TCP source port" => "Source Port",
+            "UDP destination port" | "TCP destination port" => "Destination Port",
+            "TCP sequence number" => "Sequence Number (Seq)",
+            "TCP acknowledgment number" => "Acknowledgment Number (Ack)",
+            "TCP header length" => "Header Length",
+            "TCP flags" => "Flags",
+            "TCP window size" => "Window Size",
+            "TCP checksum" => "Checksum",
+            "TCP urgent pointer" => "Urgent Pointer",
+            "TCP payload" => "Payload",
+            "Ethernet destination" => "Destination MAC",
+            "Ethernet source" => "Source MAC",
+            "EtherType" => "EtherType",
+            "VLAN inner EtherType" | "inner EtherType" => "Inner EtherType",
+            "TLS Selected Version" | "Selected Version" => "Selected Version",
+            "HTTP Status Code" | "Status Code" => "Status Code",
+            "DHCP Message Type" | "Message Type" => "Message Type",
+            "QUIC Spin Bit" | "Spin Bit" => "Spin Bit",
+            "IPv6 Routing Header" => "IPv6 Routing Header",
+            "TLS SNI" => "Server Name (SNI)",
+            "HTTP Header: Host" => "Host",
+            "DNS QNAME" => "Query Name",
+            "Loopback address family" => "Address Family",
+            "PKTAP header" => "PKTAP Header",
+            "ARP header" => "ARP Header",
+            "ARP hardware type" => "Hardware Type",
+            "ARP protocol type" => "Protocol Type",
+            "ARP hardware length" => "Hardware Size",
+            "ARP protocol length" => "Protocol Size",
+            "ARP operation" => "Operation",
+            "ARP sender hardware address" => "Sender MAC",
+            "ARP sender protocol address" => "Sender IP",
+            "ARP target hardware address" => "Target MAC",
+            "ARP target protocol address" => "Target IP",
+            "IPv4 version and header length" => "Version & Header Length",
+            "IPv4 DSCP and ECN" => "DSCP / ECN",
+            "IPv4 total length" => "Total Length",
+            "IPv4 identification" => "Identification",
+            "IPv4 flags and fragment offset" => "Flags & Fragment Offset",
+            "IPv4 TTL" => "Time to Live (TTL)",
+            "IPv4 protocol" => "Protocol",
+            "IPv4 header checksum" => "Header Checksum",
+            "IPv4 source" => "Source IP",
+            "IPv4 destination" => "Destination IP",
+            "IPv4 options" => "Options",
+            "IPv6 version, traffic class and flow label" => "Version, Traffic Class & Flow Label",
+            "IPv6 payload length" => "Payload Length",
+            "IPv6 next header" => "Next Header",
+            "IPv6 hop limit" => "Hop Limit",
+            "IPv6 source" => "Source IP",
+            "IPv6 destination" => "Destination IP",
+            "ICMP type and code" | "ICMPv6 type and code" => "Type & Code",
+            "ICMP type" | "ICMPv6 type" => "Type",
+            "ICMP code" | "ICMPv6 code" => "Code",
+            "ICMP checksum" | "ICMPv6 checksum" => "Checksum",
+            "ICMP identifier" => "Identifier",
+            "ICMP sequence" => "Sequence",
+            "ICMP quoted IPv4 source" => "Quoted Source IP",
+            "ICMP quoted IPv4 destination" => "Quoted Destination IP",
+            "ICMP quoted IPv4 protocol" => "Quoted Protocol",
+            "ICMP quoted TCP source port" | "ICMP quoted UDP source port" => "Quoted Source Port",
+            "ICMP quoted TCP destination port" | "ICMP quoted UDP destination port" => {
+                "Quoted Destination Port"
+            }
+            _ => {
+                let prefix = full.strip_prefix("ICMP quoted ").unwrap_or(full);
+                let layer_prefix = match layer {
+                    "HTTP/1.x" => "HTTP",
+                    "以太网" => "Ethernet",
+                    "回环接口" => "Loopback",
+                    _ => layer,
+                };
+                prefix
+                    .strip_prefix(layer_prefix)
+                    .and_then(|rest| rest.strip_prefix(' '))
+                    .unwrap_or(prefix)
+            }
+        };
+    }
     match full {
         "UDP length" => "长度",
         "UDP checksum" => "校验和",
@@ -3101,20 +3233,30 @@ fn port_annotation(field: &source::Field) -> Option<(&str, &str)> {
     (!label.is_empty()).then_some((port, label))
 }
 
+#[cfg(test)]
 fn display_field_value(field: &source::Field) -> std::borrow::Cow<'_, str> {
+    display_field_value_localized(crate::i18n::Language::ZhCn, field)
+}
+
+fn display_field_value_localized(
+    lang: crate::i18n::Language,
+    field: &source::Field,
+) -> std::borrow::Cow<'_, str> {
     use std::borrow::Cow;
     if let Some((port, _)) = port_annotation(field) {
         return Cow::Borrowed(port);
     }
     let value = field.value.as_str();
-    if !matches!(
-        field.name.as_str(),
-        "ARP hardware type"
-            | "PKTAP header"
-            | "PKTAP inner linktype"
-            | "Linux SLL ARPHRD type"
-            | "Linux SLL2 ARPHRD type"
-    ) {
+    if lang.is_en()
+        || !matches!(
+            field.name.as_str(),
+            "ARP hardware type"
+                | "PKTAP header"
+                | "PKTAP inner linktype"
+                | "Linux SLL ARPHRD type"
+                | "Linux SLL2 ARPHRD type"
+        )
+    {
         return Cow::Borrowed(value);
     }
     let Some((prefix, label)) = value.rsplit_once(" (") else {
@@ -3215,7 +3357,15 @@ fn field_tree(
         Sense::focusable_noninteractive(),
     );
     tree_focus.widget_info(|| {
-        WidgetInfo::labeled(WidgetType::Label, true, "协议字段，使用上下方向键选择字段")
+        WidgetInfo::labeled(
+            WidgetType::Label,
+            true,
+            crate::i18n::t(
+                lang,
+                "Protocol fields, use Up and Down arrow keys to select",
+                "协议字段，使用上下方向键选择字段",
+            ),
+        )
     });
     if tree_focus.has_focus() {
         ui.memory_mut(|memory| {
@@ -3242,7 +3392,6 @@ fn field_tree(
         if fields.is_empty() && group >= layers.len() {
             continue;
         }
-        let lang = crate::i18n::current(ui.ctx());
         let (id, name, title, note) = if let Some(layer) = layers.get(group) {
             let name = layer_name_localized(lang, layer.protocol, linktype);
             let title = if quoted_layer(layers, group) {
@@ -3265,20 +3414,24 @@ fn field_tree(
                 ui.make_persistent_id(("l7-layer", l7.protocol)),
                 title.clone(),
                 title,
-                format!("{} 项", fields.len()),
+                if lang.is_en() {
+                    format!("{} items", fields.len())
+                } else {
+                    format!("{} 项", fields.len())
+                },
             )
         } else if group == layers.len() + 1 {
             (
                 ui.make_persistent_id("unassigned-fields"),
                 String::new(),
-                "未分组".into(),
+                crate::i18n::t(lang, "Ungrouped", "未分组").into(),
                 fields.len().to_string(),
             )
         } else {
             (
                 ui.make_persistent_id("unparsed-bytes"),
                 String::new(),
-                "未解析范围".into(),
+                crate::i18n::t(lang, "Unparsed Range", "未解析范围").into(),
                 fields.len().to_string(),
             )
         };
@@ -3340,8 +3493,9 @@ fn field_tree(
         if let Some(field) = state.field.filter(|&field| field < decoded_count) {
             copy_with_feedback(
                 ui.ctx(),
-                display_field_value(indexed_field(decoded, index, field)).into_owned(),
-                "已复制字段值",
+                display_field_value_localized(lang, indexed_field(decoded, index, field))
+                    .into_owned(),
+                crate::i18n::t(lang, "Copied field value", "已复制字段值"),
             );
         }
     }
@@ -3465,8 +3619,8 @@ fn field_tree(
                         if consume_copy(ui) && decoded_value {
                             copy_with_feedback(
                                 ui.ctx(),
-                                display_field_value(row).into_owned(),
-                                "已复制字段值",
+                                display_field_value_localized(lang, row).into_owned(),
+                                crate::i18n::t(lang, "Copied field value", "已复制字段值"),
                             );
                         }
                     }
@@ -3475,9 +3629,9 @@ fn field_tree(
                     });
                     response.on_hover_ui(|ui| {
                         ui.set_max_width(290.0);
-                        ui.strong(display_field_name(row, &name));
+                        ui.strong(display_field_name(lang, row, &name));
                         if decoded_value {
-                            ui.monospace(display_field_value(row));
+                            ui.monospace(display_field_value_localized(lang, row));
                         }
                         if let Some(bytes) = selected_bytes(raw, Some((row.offset, row.len))) {
                             if let Some(field_bits) = bits {
@@ -3485,7 +3639,7 @@ fn field_tree(
                                     if let Some(value) = bit_value(bytes, bit) {
                                         ui.label(format!(
                                             "{} = {value} (0x{value:X})",
-                                            display_bit_name(&bit.name, &name)
+                                            display_bit_name(lang, &bit.name, &name)
                                         ));
                                     }
                                 }
@@ -3530,16 +3684,29 @@ fn field_tree(
                                         span,
                                     });
                                 }
-                                let bit_tip = format!(
-                                    "{} · 位 {}..{} = {} (0x{:X}) · 字节 0x{:04X} ({} B)",
-                                    display_bit_name(&bit.name, &name),
-                                    bit.bit_offset,
-                                    bit.bit_offset + bit.bit_len,
-                                    value,
-                                    value,
-                                    span.0,
-                                    span.1
-                                );
+                                let bit_tip = if lang.is_en() {
+                                    format!(
+                                        "{} · bits {}..{} = {} (0x{:X}) · bytes 0x{:04X} ({} B)",
+                                        display_bit_name(lang, &bit.name, &name),
+                                        bit.bit_offset,
+                                        bit.bit_offset + bit.bit_len,
+                                        value,
+                                        value,
+                                        span.0,
+                                        span.1
+                                    )
+                                } else {
+                                    format!(
+                                        "{} · 位 {}..{} = {} (0x{:X}) · 字节 0x{:04X} ({} B)",
+                                        display_bit_name(lang, &bit.name, &name),
+                                        bit.bit_offset,
+                                        bit.bit_offset + bit.bit_len,
+                                        value,
+                                        value,
+                                        span.0,
+                                        span.1
+                                    )
+                                };
                                 let _ = bit_resp
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                                     .on_hover_text(bit_tip);
@@ -3629,13 +3796,14 @@ impl ByteColumns {
     }
 
     fn heading(&self, ui: &mut Ui) {
+        let lang = crate::i18n::current(ui.ctx());
         let (rect, p) = strip(ui, 21.0);
         let offset = rect.left() + EDGE;
         let hex = self.hex_left(rect.left());
         let ascii = self.ascii_left(rect.left());
         p.rect_filled(rect, 0, theme::CANVAS);
         for (left, right, text) in [
-            (offset, hex, "偏移"),
+            (offset, hex, crate::i18n::t(lang, "Offset", "偏移")),
             (hex, ascii, "Hex"),
             (ascii, rect.right() - EDGE, "ASCII"),
         ] {
@@ -4000,7 +4168,7 @@ fn field_copy_menu(
     {
         copy_with_feedback(
             ui.ctx(),
-            display_field_value(field).into_owned(),
+            display_field_value_localized(lang, field).into_owned(),
             crate::i18n::t(lang, "Copied field value", "已复制字段值"),
         );
         ui.close_menu();
@@ -4020,8 +4188,8 @@ fn field_copy_menu(
             ui.ctx(),
             format!(
                 "{} = {}",
-                display_field_name(field, layer),
-                display_field_value(field)
+                display_field_name(lang, field, layer),
+                display_field_value_localized(lang, field)
             ),
             crate::i18n::t(lang, "Copied field name and value", "已复制字段名和值"),
         );
@@ -4403,9 +4571,15 @@ fn raw_bytes(
     let (rect, p) = strip(ui, theme::CONTROL_HEIGHT);
     let left = rect.left() + EDGE;
     let right = rect.right() - EDGE;
+    let lang = crate::i18n::current(ui.ctx());
+    let copy_label = crate::i18n::t(lang, "Copy", "复制");
+    let copy_w = theme::Disclosure::new(copy_label, theme::metrics::Size::Compact)
+        .width(ui)
+        .ceil()
+        .max(60.0);
     let copy_rect = Rect::from_min_size(
-        Pos2::new(right - 60.0, rect.center().y - theme::COMPACT_HEIGHT / 2.),
-        Vec2::new(60.0, theme::COMPACT_HEIGHT),
+        Pos2::new(right - copy_w, rect.center().y - theme::COMPACT_HEIGHT / 2.),
+        Vec2::new(copy_w, theme::COMPACT_HEIGHT),
     );
     if let Some(open) = collapse_toggle {
         let toggle_rect =
@@ -4434,11 +4608,7 @@ fn raw_bytes(
         if toggle_resp.has_focus() {
             theme::focus(&p, toggle_rect.shrink(2.0));
         }
-        let header_title = raw_bytes_title(
-            crate::i18n::current(ui.ctx()),
-            '▼',
-            raw.as_ref().ok().map(Vec::len),
-        );
+        let header_title = raw_bytes_title(lang, '▼', raw.as_ref().ok().map(Vec::len));
         toggle_resp.widget_info(|| {
             WidgetInfo::selected(WidgetType::CollapsingHeader, true, true, &header_title)
         });
@@ -4461,13 +4631,12 @@ fn raw_bytes(
     } else {
         label(
             &p,
-            lane(rect, left, right - 135.0),
-            crate::i18n::tr(ui.ctx(), "Bytes", "原始字节"),
+            lane(rect, left, (right - 135.0).min(copy_rect.left() - 8.0)),
+            crate::i18n::t(lang, "Bytes", "原始字节"),
             13.5,
             theme::INK,
         );
     }
-    let lang = crate::i18n::current(ui.ctx());
     let raw = match raw {
         Ok(bytes) if !bytes.is_empty() => bytes,
         Ok(_) => {
@@ -4485,16 +4654,13 @@ fn raw_bytes(
     let mut copy = clipped_child(ui, "copy-raw-byte-selection", copy_rect);
     theme::controls::compact_row(&mut copy);
     copy.add_enabled_ui(selection.is_some() || !raw.is_empty(), |ui| {
-        theme::Disclosure::new(
-            crate::i18n::t(lang, "Copy", "复制"),
-            theme::metrics::Size::Compact,
-        )
-        .menu(ui, |ui| copy_bytes_menu(ui, selection, Some(raw)))
-        .on_hover_text(crate::i18n::t(
-            lang,
-            "Copy selected byte range or full frame hex",
-            "复制已选的字节范围或整帧 Hex",
-        ));
+        theme::Disclosure::new(copy_label, theme::metrics::Size::Compact)
+            .menu(ui, |ui| copy_bytes_menu(ui, selection, Some(raw)))
+            .on_hover_text(crate::i18n::t(
+                lang,
+                "Copy selected byte range or full frame hex",
+                "复制已选的字节范围或整帧 Hex",
+            ));
     });
     if let Some(span) = selected {
         let value = format_byte_span_badge(span);
@@ -6176,18 +6342,18 @@ mod tests {
             )
         };
 
-        // Expand the TCP flags bitfield toggle via its left chevron hit rect
+        // Expand the TCP flags bitfield toggle via its left chevron hit rect (default English UI)
         let initial = render(&mut app, Vec::new());
         let flags_rect = initial
             .shapes
             .iter()
             .find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == "标志位 (Flags)" => {
+                egui::Shape::Text(t) if t.galley.text() == "Flags" => {
                     Some(t.galley.rect.translate(t.pos.to_vec2()))
                 }
                 _ => None,
             })
-            .expect("TCP flags row rendered");
+            .expect("TCP flags row rendered in English");
         let chevron_pos = Pos2::new(flags_rect.left() - 10.0, flags_rect.center().y);
         render(
             &mut app,
@@ -6199,14 +6365,14 @@ mod tests {
         render(&mut app, vec![button(chevron_pos, false)]);
         let expanded = render(&mut app, Vec::new());
 
-        // Verify inline bitfield child rows for TCP flags are rendered
+        // Verify inline bitfield child rows for TCP flags are rendered in English
         let syn_pos = rendered_text_center(&expanded, "SYN");
         assert!(
             expanded
                 .shapes
                 .iter()
-                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "1 · 置位")),
-            "SYN and ACK bits should display as set"
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "1 · Set")),
+            "SYN and ACK bits should display as set in English"
         );
         assert!(
             expanded
@@ -6215,6 +6381,25 @@ mod tests {
                 .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "RST")),
             "unset TCP flag bit rows should also be visible"
         );
+
+        // Switching to ZhCn updates both the field row and expanded bitfield labels live
+        crate::analyzer::presentation::change(&ctx, |s| s.language = crate::i18n::Language::ZhCn);
+        let expanded_zh = render(&mut app, Vec::new());
+        assert!(
+            expanded_zh
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "标志位 (Flags)")),
+            "TCP flags row should render in Chinese when switched to ZhCn"
+        );
+        assert!(
+            expanded_zh
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "1 · 置位")),
+            "SYN and ACK bits should display as set in Chinese when switched to ZhCn"
+        );
+        crate::analyzer::presentation::change(&ctx, |s| s.language = crate::i18n::Language::En);
 
         // Clicking an inline bitfield row highlights its exact containing byte (TCP flags at offset 47, len 1)
         let _ = tcp_flags_idx;
@@ -6912,5 +7097,63 @@ mod tests {
         );
         let _ = render(&mut app, vec![click(false)]);
         assert!(app.remote_hydration.error.is_none());
+    }
+
+    #[test]
+    fn raw_bytes_copy_disclosure_never_truncates_in_english_across_scales() {
+        let ctx = egui::Context::default();
+        let mut style = (*ctx.style()).clone();
+        theme::configure(&mut style);
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        crate::platform::configure_fonts(&cc, &mut style);
+        ctx.set_style(style);
+
+        crate::i18n::set(&ctx, crate::i18n::Language::En);
+        let bytes = Ok(vec![0x45, 0x00, 0x00, 0x3c, 0x1c, 0x46, 0x40, 0x00]);
+        let mut state = PacketInspector::default();
+        let mut open = true;
+
+        for zoom in [1.0_f32, 1.1, 1.2, 1.3] {
+            ctx.set_zoom_factor(zoom);
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(420.0, 260.0))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default()
+                        .frame(panel_frame())
+                        .show(ctx, |ui| {
+                            raw_bytes(
+                                ui,
+                                &bytes,
+                                Some((0, 4)),
+                                false,
+                                None,
+                                Id::new("raw-copy-test"),
+                                &mut state,
+                                Some(&mut open),
+                            );
+                        });
+                },
+            );
+            let labels: Vec<String> = out
+                .shapes
+                .iter()
+                .filter_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                labels.iter().any(|t| t == "Copy"),
+                "expected full 'Copy' label at zoom {zoom}, got {labels:?}"
+            );
+            assert!(
+                !labels.iter().any(|t| t.starts_with("Co") && t.contains('…')),
+                "Copy disclosure truncated at zoom {zoom}: {labels:?}"
+            );
+        }
+        theme::sync_thread_language(&egui::Context::default());
     }
 }

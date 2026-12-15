@@ -1,7 +1,7 @@
 //! Linked process/IP and remote-host view for the current packet scope.
 #[path="topology_toolbar.rs"]
 mod toolbar;
-pub(super) use toolbar::show_view_menu;
+pub(super) use toolbar::{show_view_menu, ViewMenuOutcome};
 #[path="topology_subject.rs"]
 pub(super) mod subject;
 use subject::{Subject,Intent};
@@ -159,6 +159,26 @@ pub struct TopologyNode {
 }
 
 impl TopologyNode {
+    fn display_title(&self, lang: crate::i18n::Language) -> &str {
+        if self.is_unattributed {
+            crate::i18n::t(lang, "Unattributed Traffic", "未归属流量")
+        } else {
+            &self.title
+        }
+    }
+
+    fn display_subtitle(&self, lang: crate::i18n::Language) -> Option<&str> {
+        if self.is_unattributed {
+            Some(crate::i18n::t(
+                lang,
+                "System / ARP / Multicast",
+                "系统 / ARP / 组播",
+            ))
+        } else {
+            self.subtitle.as_deref()
+        }
+    }
+
     fn exclude_action(&self) -> TopologyInteractiveAction {
         let target = if self.is_unattributed {
             ExcludeTopologyTarget::Process(None)
@@ -209,6 +229,26 @@ pub struct OverflowNode {
 }
 
 impl OverflowNode {
+    fn display_label(&self, lang: crate::i18n::Language) -> &str {
+        if self.kind == OverflowNodeKind::Unattributed {
+            crate::i18n::t(lang, "Unattributed Traffic", "未归属流量")
+        } else {
+            &self.label
+        }
+    }
+
+    fn display_secondary_label(&self, lang: crate::i18n::Language) -> Option<&str> {
+        if self.kind == OverflowNodeKind::Unattributed {
+            Some(crate::i18n::t(
+                lang,
+                "System / ARP / Multicast",
+                "系统 / ARP / 组播",
+            ))
+        } else {
+            self.secondary_label.as_deref()
+        }
+    }
+
     fn matches(&self, query: &str, query_ip: Option<IpAddr>) -> bool {
         query.is_empty()
             || self.key.to_lowercase().contains(query)
@@ -217,6 +257,9 @@ impl OverflowNode {
                 .secondary_label
                 .as_ref()
                 .is_some_and(|label| label.to_lowercase().contains(query))
+            || (self.kind == OverflowNodeKind::Unattributed
+                && ("unattributed traffic".contains(query)
+                    || "system / arp / multicast".contains(query)))
             || query_ip.is_some_and(|ip| self.key.parse::<IpAddr>() == Ok(ip))
     }
 
@@ -1255,7 +1298,7 @@ impl Target {
             }
         }
         self.node(graph).map_or_else(
-            || self.action(graph, false),
+            || self.action_with_lang(graph, false, crate::i18n::Language::En),
             |node| TopologyInteractiveAction::InspectNode {
                 is_process: node.is_process || node.is_unattributed,
                 key: node.key.clone(),
@@ -1264,13 +1307,23 @@ impl Target {
         )
     }
 
+    #[cfg(test)]
     fn action(self, graph: &TopologyGraph, pin: bool) -> TopologyInteractiveAction {
+        self.action_with_lang(graph, pin, crate::i18n::Language::ZhCn)
+    }
+
+    fn action_with_lang(
+        self,
+        graph: &TopologyGraph,
+        pin: bool,
+        lang: crate::i18n::Language,
+    ) -> TopologyInteractiveAction {
         use TopologyInteractiveAction::*;
         if let Some(subject)=Subject::at(graph,self){
             let intent=match (self,pin) {
-                (Self::Edge(i),true)=>Intent::Pin(pair_label(graph,&graph.edges[i])),
+                (Self::Edge(i),true)=>Intent::Pin(pair_label(lang,graph,&graph.edges[i])),
                 (Self::Edge(_),false)=>Intent::Connections,
-                (_,true)=>Intent::Pin(self.node(graph).unwrap().title.clone()),
+                (_,true)=>Intent::Pin(self.node(graph).unwrap().display_title(lang).to_owned()),
                 (_,false)=>Intent::Toggle,
             };
             return subject.select(intent)
@@ -1297,7 +1350,7 @@ impl Target {
             }
             return if pin {
                 PinTrack {
-                    label: pair_label(graph, edge),
+                    label: pair_label(lang, graph, edge),
                     process,
                     remote_ip: Some(ip),
                 }
@@ -1320,7 +1373,7 @@ impl Target {
             (false, true) => ToggleProcess(key),
             (false, false) => ToggleHost(key),
             (true, is_process) => PinTrack {
-                label: node.title.clone(),
+                label: node.display_title(lang).to_owned(),
                 process: is_process.then(|| key.clone()),
                 remote_ip: (!is_process).then_some(key),
             },
@@ -1415,13 +1468,15 @@ impl Target {
                     text.push_str(&format!(" · 按应答统计平均 RTT {rtt:.1} ms"));
                 }
             }
-            (pair_label(graph, edge), text)
+            (pair_label(lang, graph, edge), text)
         } else {
             let node = self.node(graph).unwrap();
             let title = node
-                .subtitle
-                .as_ref()
-                .map_or_else(|| node.title.clone(), |ip| format!("{} · {ip}", node.title));
+                .display_subtitle(lang)
+                .map_or_else(
+                    || node.display_title(lang).to_owned(),
+                    |ip| format!("{} · {ip}", node.display_title(lang)),
+                );
             let mut text = counts(
                 node.frames,
                 node.bytes,
@@ -1451,9 +1506,9 @@ impl Target {
     }
 }
 
-fn pair_label(graph: &TopologyGraph, edge: &TopologyEdge) -> String {
-    let left = &graph.left_nodes[edge.left].title;
-    let right = &graph.right_nodes[edge.right].title;
+fn pair_label(lang: crate::i18n::Language, graph: &TopologyGraph, edge: &TopologyEdge) -> String {
+    let left = graph.left_nodes[edge.left].display_title(lang);
+    let right = graph.right_nodes[edge.right].display_title(lang);
     format!("{left} ↔ {right}")
 }
 
@@ -2109,8 +2164,8 @@ fn paint_node(
         );
         title.max.x -= 10.0;
     }
-    text(p, title, &node.title, 14.0, tone(theme::INK), Min);
-    if let Some(label) = &node.subtitle {
+    text(p, title, node.display_title(lang), 14.0, tone(theme::INK), Min);
+    if let Some(label) = node.display_subtitle(lang) {
         let mut subtitle = metrics;
         if node.is_unattributed {
             subtitle.max.x = subtitle.left() + subtitle.width() * 0.60;
@@ -2495,9 +2550,12 @@ fn show_overflow_contents(
     };
     let spacing = ui.spacing().item_spacing.y;
     let list_height = (height - search.rect.height() - spacing).max(0.0);
+    let content_height = (rows.len() as f32 * (row_height + spacing) - spacing).max(0.0);
+    let desired_height = content_height.min(list_height);
     let mut scroll = egui::ScrollArea::vertical()
         .id_salt("overflow-rows")
         .drag_to_scroll(false)
+        .min_scrolled_height(desired_height)
         .max_height(list_height)
         .auto_shrink([false, true]);
     if opened || search.changed() {
@@ -2577,11 +2635,11 @@ fn show_overflow_contents(
                             area(row_rect.right() - exclude_width, y, exclude_width),
                         )
                     };
-                    if overflow_button(ui, row_id, name, &node.label)
+                    if overflow_button(ui, row_id, name, node.display_label(lang))
                         .on_hover_text(if lang.is_en() {
                             format!(
                                 "{}\n{} / {} frames · {}",
-                                node.secondary_label.as_deref().unwrap_or(&node.key),
+                                node.display_secondary_label(lang).unwrap_or(&node.key),
                                 node.matched_frames,
                                 node.total_frames,
                                 format_bytes(node.bytes)
@@ -2589,7 +2647,7 @@ fn show_overflow_contents(
                         } else {
                             format!(
                                 "{}\n{} / {} 帧 · {}",
-                                node.secondary_label.as_deref().unwrap_or(&node.key),
+                                node.display_secondary_label(lang).unwrap_or(&node.key),
                                 node.matched_frames,
                                 node.total_frames,
                                 format_bytes(node.bytes)
@@ -2639,9 +2697,10 @@ fn show_overflow_contents(
                     }
                     let pin_id = row_id.with("pin");
                     if overflow_button(ui, pin_id, pin, pin_label).clicked() {
+                        let pin_node_label = node.display_label(lang).to_owned();
                         action = Some(
                             Subject::other(graph, node)
-                                .map(|s| s.select(Intent::Pin(node.label.clone())))
+                                .map(|s| s.select(Intent::Pin(pin_node_label.clone())))
                                 .or_else(|| {
                                     (graph.display_mode == TopologyMode::Port)
                                         .then(|| {
@@ -2653,7 +2712,7 @@ fn show_overflow_contents(
                                         .flatten()
                                 })
                                 .unwrap_or_else(|| TopologyInteractiveAction::PinTrack {
-                                    label: node.label.clone(),
+                                    label: pin_node_label,
                                     process: node.is_process().then(|| node.key.clone()),
                                     remote_ip: (!node.is_process()).then(|| node.key.clone()),
                                 }),
@@ -3079,7 +3138,7 @@ fn show_canvas(
             if open {
                 keyboard_menu = Some(target);
             } else if enter {
-                action = Some(target.action(graph, false));
+                action = Some(target.action_with_lang(graph, false, lang));
             }
         }
         if let Some(node) = focused.and_then(|target| target.node(graph)) {
@@ -3088,7 +3147,7 @@ fn show_canvas(
                     egui::WidgetType::SelectableLabel,
                     ui.is_enabled(),
                     node.selected,
-                    &node.title,
+                    node.display_title(lang),
                 )
             });
         }
@@ -3105,7 +3164,7 @@ fn show_canvas(
         menu_actions = Some(CanvasMenu {
             inspect: target.inspect(graph),
             neighbours:target.node(graph).and_then(|_|Subject::at(graph,target)).map(|s|s.select(Intent::Neighbours)),
-            pin: Some(target.action(graph, true)),
+            pin: Some(target.action_with_lang(graph, true, lang)),
             exclude: target.exclude(graph),
             keyboard: true,
             focus_first: true,
@@ -3116,7 +3175,7 @@ fn show_canvas(
             menu_actions = Some(CanvasMenu {
                 inspect: target.inspect(graph),
                 neighbours:target.node(graph).and_then(|_|Subject::at(graph,target)).map(|s|s.select(Intent::Neighbours)),
-                pin: Some(target.action(graph, true)),
+                pin: Some(target.action_with_lang(graph, true, lang)),
                 exclude: target.exclude(graph),
                 keyboard: false,
                 focus_first: false,
@@ -3440,7 +3499,12 @@ fn show_canvas(
                     format!("此时段 {cur_total} 帧 · 窗口峰值 {peak} 帧")
                 }
             };
-            paint_tooltip(&response, pointer, node.title.clone(), Some(detail));
+            paint_tooltip(
+                &response,
+                pointer,
+                node.display_title(lang).to_owned(),
+                Some(detail),
+            );
         }
     }
     let menu_was_open = menu.is_some();
@@ -3562,7 +3626,7 @@ fn show_canvas(
     AlignedTopologyOutput {
         action: action
             .or_else(|| double_click.map(|target| target.inspect(graph)))
-            .or_else(|| click.map(|target| target.action(graph, false)))
+            .or_else(|| click.map(|target| target.action_with_lang(graph, false, lang)))
             .or_else(|| {
                 (blank_click || escape_clear).then_some(TopologyInteractiveAction::ClearSelection)
             }),
@@ -4274,7 +4338,7 @@ mod tests {
             &self,
             time: f64,
             events: Vec<egui::Event>,
-            inline_mode_visible: bool,
+            can_compare: bool,
         ) -> (egui::FullOutput, Option<TopologyInteractiveAction>) {
             let mut action = None;
             let output = self.ctx.run(
@@ -4293,9 +4357,9 @@ mod tests {
                                 ui,
                                 Some(self.graph),
                                 self.graph.has_active_filter,
-                                &self.graph.active_protocols,
-                                inline_mode_visible,
-                            );
+                                can_compare,
+                            )
+                            .action;
                         });
                         if let Some(canvas_action) = show_topology_synced(ui, self.graph, None).action
                         {
@@ -4312,7 +4376,7 @@ mod tests {
             time: f64,
             pos: Pos2,
             button: egui::PointerButton,
-            inline_mode_visible: bool,
+            can_compare: bool,
         ) -> Option<TopologyInteractiveAction> {
             let event = |pressed| egui::Event::PointerButton {
                 pos,
@@ -4323,9 +4387,9 @@ mod tests {
             self.view_menu_frame(
                 time,
                 vec![egui::Event::PointerMoved(pos), event(true)],
-                inline_mode_visible,
+                can_compare,
             );
-            self.view_menu_frame(time + 0.02, vec![event(false)], inline_mode_visible)
+            self.view_menu_frame(time + 0.02, vec![event(false)], can_compare)
                 .1
         }
 
@@ -4363,7 +4427,24 @@ mod tests {
                 }
                 None
             })
-            .unwrap_or_else(|| panic!("missing visible label {label:?}"))
+            .unwrap_or_else(|| {
+                let visible: Vec<_> = output
+                    .shapes
+                    .iter()
+                    .filter_map(|shape| {
+                        if let egui::Shape::Text(text) = &shape.shape {
+                            Some((
+                                text.galley.text().to_owned(),
+                                text.visual_bounding_rect().center(),
+                                shape.clip_rect,
+                            ))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                panic!("missing visible label {label:?}; text shapes = {visible:#?}")
+            })
     }
 
     fn spark_areas(output: &egui::FullOutput, fill: Color32) -> Vec<Rect> {
@@ -4729,30 +4810,42 @@ mod tests {
         assert!(last.matches("last-host", None));
 
         let view = View::new(&graph, 800.0);
-        let (output, _) = view.view_menu_frame(0.1, vec![], true);
+        let (output, _) = view.view_menu_frame(0.1, vec![], false);
         assert_eq!(
             view.click_with_view_menu(
                 0.2,
-                label_center(&output, "视图"),
+                label_center(&output, "视图 · 应用"),
                 egui::PointerButton::Primary,
-                true,
+                false,
             ),
             None
         );
-        let (opened, _) = view.view_menu_frame(0.3, vec![], true);
-        label_center(&opened, "另有 8 个节点");
+        let (opened, _) = view.view_menu_frame(0.3, vec![], false);
+        assert!(
+            !opened.shapes.iter().any(|s| matches!(
+                &s.shape,
+                egui::Shape::Text(t) if t.galley.text() == "last-host.example"
+            )),
+            "overflow rows must start collapsed until More Nodes disclosure is expanded"
+        );
+        let more_disclosure = label_center(&opened, "更多节点 (8)");
+        assert_eq!(
+            view.click_with_view_menu(0.32, more_disclosure, egui::PointerButton::Primary, false),
+            None
+        );
+        let _ = view.view_menu_frame(0.36, vec![], false);
         let (searched, action) = view.view_menu_frame(
             0.4,
             vec![egui::Event::Text(
                 "2001:0db8:0000:0000:0000:0000:0000:000f".into(),
             )],
-            true,
+            false,
         );
         assert_eq!(action, None);
         label_center(&searched, "对端");
         let row = label_center(&searched, "last-host.example");
         assert_eq!(
-            view.click_with_view_menu(0.5, row, egui::PointerButton::Primary, true),
+            view.click_with_view_menu(0.5, row, egui::PointerButton::Primary, false),
             Some(TopologyInteractiveAction::ToggleHost("2001:db8::f".into()))
         );
     }
@@ -4813,9 +4906,12 @@ mod tests {
         let empty = TopologyGraph::default();
         let mut view = View::new(&graph, 180.0);
         let (output, _) = view.view_menu_frame(0.1, vec![], false);
-        let anchor = label_center(&output, "视图");
+        let anchor = label_center(&output, "视图 · 应用");
         view.click_with_view_menu(0.2, anchor, egui::PointerButton::Primary, false);
-        let (output, _) = view.view_menu_frame(0.3, vec![], false);
+        let (opened, _) = view.view_menu_frame(0.25, vec![], false);
+        let more_nodes = label_center(&opened, "更多节点 (1)");
+        view.click_with_view_menu(0.28, more_nodes, egui::PointerButton::Primary, false);
+        let (output, _) = view.view_menu_frame(0.32, vec![], false);
         assert!(label_center(&output, "192.0.2.13").y < label_center(&output, "定位代表帧").y);
         let escape = || key(egui::Key::Escape, egui::Modifiers::NONE);
         view.view_menu_frame(
@@ -4844,7 +4940,7 @@ mod tests {
         let (after_empty, _) = view.view_menu_frame(0.8, vec![], false);
         assert!(!after_empty.shapes.iter().any(|s| matches!(
             &s.shape,
-            egui::Shape::Text(t) if t.galley.text() == "192.0.2.13" || t.galley.text().starts_with("另有 ")
+            egui::Shape::Text(t) if t.galley.text() == "192.0.2.13" || t.galley.text().starts_with("更多节点")
         )));
     }
 
@@ -4864,29 +4960,31 @@ mod tests {
         let original = build(false);
         let reranked = build(true);
         let mut view = View::new(&original, 800.0);
-        let (output, _) = view.view_menu_frame(0.1, vec![], true);
+        let (output, _) = view.view_menu_frame(0.1, vec![], false);
         view.click_with_view_menu(
             0.2,
-            label_center(&output, "视图"),
+            label_center(&output, "视图 · 应用"),
             egui::PointerButton::Primary,
-            true,
+            false,
         );
-        let (opened, _) = view.view_menu_frame(0.3, vec![], true);
-        label_center(&opened, "另有 18 个节点");
+        let (opened, _) = view.view_menu_frame(0.3, vec![], false);
+        let more_nodes = label_center(&opened, "更多节点 (18)");
+        view.click_with_view_menu(0.32, more_nodes, egui::PointerButton::Primary, false);
+        let _ = view.view_menu_frame(0.36, vec![], false);
         let (output, _) =
-            view.view_menu_frame(0.4, vec![key(egui::Key::Tab, egui::Modifiers::NONE)], true);
+            view.view_menu_frame(0.4, vec![key(egui::Key::Tab, egui::Modifiers::NONE)], false);
         let focused = view.ctx.memory(|memory| memory.focused()).unwrap();
         let row = view.ctx.read_response(focused).unwrap().rect;
         assert!(row.height() < 30.0 && row.contains(label_center(&output, "192.0.2.13")));
         view.graph = &reranked;
-        let (output, _) = view.view_menu_frame(0.5, vec![], true);
+        let (output, _) = view.view_menu_frame(0.5, vec![], false);
         label_center(&output, "192.0.2.13");
         assert_eq!(view.ctx.memory(|memory| memory.focused()), Some(focused));
         assert_eq!(
             view.view_menu_frame(
                 0.6,
                 vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
-                true,
+                false,
             )
             .1,
             Some(TopologyInteractiveAction::ToggleHost("192.0.2.13".into()))
@@ -4939,45 +5037,81 @@ mod tests {
     }
 
     #[test]
-    fn view_popover_hosts_protocols_and_overflow_without_canvas_toolbar_clutter() {
-        use TopologyInteractiveAction::ToggleProtocol;
+    fn view_popover_hosts_mode_sort_compare_and_collapsible_overflow_without_protocol_pills() {
         let mut graph = focus_graph();
         graph.omitted_left = 2;
         graph.omitted_right = 3;
         for width in [800.0, 512.0] {
-            let view = View::new(&graph, width);
-            // Canvas alone has NO standalone protocol row or overflow bar.
-            let (canvas_only, _) = view.frame(0.05, vec![]);
-            assert!(!canvas_only.shapes.iter().any(|s| matches!(
-                &s.shape,
-                egui::Shape::Text(t) if matches!(t.galley.text(), "全部" | "定位代表帧") || t.galley.text().starts_with("另有 ")
-            )));
+            let ctx = egui::Context::default();
+            let run_frame = |time: f64, events: Vec<egui::Event>, can_compare: bool| {
+                let mut outcome = ViewMenuOutcome::default();
+                let output = ctx.run(
+                    egui::RawInput {
+                        time: Some(time),
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 520.0))),
+                        events,
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            ui.horizontal(|ui| {
+                                theme::control_row(ui);
+                                outcome = show_view_menu(
+                                    ui,
+                                    Some(&graph),
+                                    graph.has_active_filter,
+                                    can_compare,
+                                );
+                            });
+                            let _ = show_topology_synced(ui, &graph, None);
+                        });
+                    },
+                );
+                (output, outcome)
+            };
+            let click_at = |time: f64, pos: Pos2, can_compare: bool| {
+                let btn = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                let _ = run_frame(time, vec![egui::Event::PointerMoved(pos), btn(true)], can_compare);
+                run_frame(time + 0.02, vec![btn(false)], can_compare).1
+            };
 
-            let (out, _) = view.view_menu_frame(0.1, vec![], width >= 640.0);
-            let trigger = label_center(&out, "视图");
-            assert_eq!(
-                view.click_with_view_menu(0.2, trigger, egui::PointerButton::Primary, width >= 640.0),
-                None
+            let (out, _) = run_frame(0.1, vec![], true);
+            let trigger = label_center(&out, "视图 · 应用");
+            assert_eq!(click_at(0.2, trigger, true), ViewMenuOutcome::default());
+            let _ = run_frame(0.3, vec![], true);
+            let (open, _) = run_frame(0.4, vec![], true);
+
+            // Group By and Sort By are always rendered; duplicate protocol pills are gone.
+            label_center(&open, "分组维度");
+            label_center(&open, "排序方式");
+            let ip_tab = label_center(&open, "按 IP");
+            let more_disc = label_center(&open, "更多节点 (5)");
+            let compare_btn = label_center(&open, "时段对比…");
+            assert!(ip_tab.y > trigger.y && more_disc.y > trigger.y && compare_btn.y > trigger.y);
+            assert!(
+                !open.shapes.iter().any(|s| matches!(
+                    &s.shape,
+                    egui::Shape::Text(t) if matches!(t.galley.text(), "协议筛选" | "全部" | "TCP" | "UDP")
+                )),
+                "duplicate protocol filter pills must not appear inside 视图 popover"
             );
-            view.view_menu_frame(0.3, vec![], width >= 640.0);
-            let (open, _) = view.view_menu_frame(0.4, vec![], width >= 640.0);
-            let all = label_center(&open, "全部");
-            let tcp = label_center(&open, "TCP");
-            let udp = label_center(&open, "UDP");
-            label_center(&open, "另有 5 个节点");
-            assert!(all.y > trigger.y && tcp.y > trigger.y && udp.y > trigger.y);
-            assert_eq!(
-                view.click_with_view_menu(0.5, tcp, egui::PointerButton::Primary, width >= 640.0),
-                Some(ToggleProtocol(Some("TCP".into())))
-            );
-            assert_eq!(
-                view.click_with_view_menu(0.6, udp, egui::PointerButton::Primary, width >= 640.0),
-                Some(ToggleProtocol(Some("UDP".into())))
-            );
-            assert_eq!(
-                view.click_with_view_menu(0.7, all, egui::PointerButton::Primary, width >= 640.0),
-                Some(ToggleProtocol(None))
-            );
+
+            // Switching mode updates trigger label immediately to "视图 · IP".
+            let _ = click_at(0.5, ip_tab, true);
+            let (after_ip, _) = run_frame(0.55, vec![], true);
+            label_center(&after_ip, "视图 · IP");
+
+            // Clicking "时段对比…" sets open_compare = true and closes the popup.
+            let compare_pos = label_center(&after_ip, "时段对比…");
+            let compare_outcome = click_at(0.6, compare_pos, true);
+            assert!(compare_outcome.open_compare);
+            assert_eq!(compare_outcome.action, None);
+            assert!(!ctx.memory(|m| m.any_popup_open()));
         }
     }
 
@@ -5185,22 +5319,25 @@ mod tests {
             graph.exclude_disabled_reason =
                 (!enabled).then_some("当前远端按视窗读取暂不支持排除节点");
             let view = View::new(&graph, 800.0);
-            let (output, _) = view.view_menu_frame(0.1, vec![], true);
+            let (output, _) = view.view_menu_frame(0.1, vec![], false);
             let process = label_center(&output, "curl");
-            let view_btn = label_center(&output, "视图");
-            view.click_with_view_menu(0.2, process, egui::PointerButton::Secondary, true);
-            let (menu, _) = view.view_menu_frame(0.3, vec![], true);
+            let view_btn = label_center(&output, "视图 · 应用");
+            view.click_with_view_menu(0.2, process, egui::PointerButton::Secondary, false);
+            let (menu, _) = view.view_menu_frame(0.3, vec![], false);
             let exclude = label_center(&menu, EXCLUDE_NODE_LABEL);
             assert_eq!(
-                view.click_with_view_menu(0.4, exclude, egui::PointerButton::Primary, true),
+                view.click_with_view_menu(0.4, exclude, egui::PointerButton::Primary, false),
                 enabled.then(|| TopologyInteractiveAction::ExcludeProcess("curl".into()))
             );
-            view.view_menu_frame(0.5, vec![key(egui::Key::Escape, egui::Modifiers::NONE)], true);
-            view.click_with_view_menu(0.6, view_btn, egui::PointerButton::Primary, true);
-            let (popup, _) = view.view_menu_frame(0.7, vec![], true);
+            view.view_menu_frame(0.5, vec![key(egui::Key::Escape, egui::Modifiers::NONE)], false);
+            view.click_with_view_menu(0.6, view_btn, egui::PointerButton::Primary, false);
+            let (opened, _) = view.view_menu_frame(0.65, vec![], false);
+            let more_nodes = label_center(&opened, "更多节点 (1)");
+            view.click_with_view_menu(0.68, more_nodes, egui::PointerButton::Primary, false);
+            let (popup, _) = view.view_menu_frame(0.74, vec![], false);
             let exclude = label_center(&popup, EXCLUDE_NODE_LABEL);
             assert_eq!(
-                view.click_with_view_menu(0.8, exclude, egui::PointerButton::Primary, true),
+                view.click_with_view_menu(0.8, exclude, egui::PointerButton::Primary, false),
                 enabled.then(|| TopologyInteractiveAction::ExcludeHost("192.0.2.13".into()))
             );
         }
@@ -5544,7 +5681,7 @@ mod tests {
             },
         );
         let (out, _) = view.view_menu_frame(0.3, vec![], false);
-        let view_trigger = label_center(&out, "视图");
+        let view_trigger = label_center(&out, "视图 · 应用");
         view.click_with_view_menu(0.32, view_trigger, egui::PointerButton::Primary, false);
         view.view_menu_frame(0.34, vec![], false);
         let (open, _) = view.view_menu_frame(0.36, vec![], false);
@@ -5601,7 +5738,7 @@ mod tests {
                 },
             );
             let (out, _) = narrow_view.view_menu_frame(0.1, vec![], false);
-            let trigger = label_center(&out, "视图");
+            let trigger = label_center(&out, "视图 · 端口");
             assert_eq!(
                 narrow_view.click_with_view_menu(0.2, trigger, egui::PointerButton::Primary, false),
                 None
@@ -5834,7 +5971,7 @@ mod tests {
                         ui.horizontal(|ui| {
                             theme::control_row(ui);
                             oid = Some(ui.make_persistent_id("topology-view-menu").with("overflow"));
-                            let _ = show_view_menu(ui, graph, false, &[], true);
+                            let _ = show_view_menu(ui, graph, false, false);
                         });
                     });
                 },
@@ -5843,7 +5980,7 @@ mod tests {
         };
 
         let (initial, oid) = run_menu(0.1, Some(&stale_graph), vec![]);
-        let trigger = label_center(&initial, "视图");
+        let trigger = label_center(&initial, "视图 · 应用");
         let _ = run_menu(
             0.2,
             Some(&stale_graph),
@@ -5867,10 +6004,35 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
-        // Open frame focuses search box; next frame types the query.
-        let _ = run_menu(0.3, Some(&stale_graph), vec![]);
+        let (opened, _) = run_menu(0.28, Some(&stale_graph), vec![]);
+        let more_disc = label_center(&opened, "更多节点 (1)");
         let _ = run_menu(
-            0.35,
+            0.3,
+            Some(&stale_graph),
+            vec![
+                egui::Event::PointerMoved(more_disc),
+                egui::Event::PointerButton {
+                    pos: more_disc,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_menu(
+            0.32,
+            Some(&stale_graph),
+            vec![egui::Event::PointerButton {
+                pos: more_disc,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        // Expanded frame focuses search box; next frame types the query.
+        let _ = run_menu(0.34, Some(&stale_graph), vec![]);
+        let _ = run_menu(
+            0.36,
             Some(&stale_graph),
             vec![egui::Event::Text("192.0.2.13".into())],
         );
@@ -5892,13 +6054,11 @@ mod tests {
             "graph = None must never wipe overflow search query"
         );
 
-        // Passing stale SWR graph keeps query, spinner, and protocol list intact.
+        // Passing stale SWR graph keeps query and spinner intact.
         let (stale_out, _) = run_menu(0.45, Some(&stale_graph), vec![]);
         assert_eq!(stored_query(), "192.0.2.13");
         assert_eq!(indexed::options(&ctx).search, "192.0.2.13");
         label_center(&stale_out, "查找通信对象…");
-        label_center(&stale_out, "TCP");
-        label_center(&stale_out, "UDP");
 
         // Passing a 0-overflow graph while options.search is active must NOT wipe query.
         let _ = run_menu(0.5, Some(&zero_overflow), vec![]);
@@ -5910,84 +6070,68 @@ mod tests {
     }
 
     #[test]
-    fn build_131_view_menu_protocol_pills_use_live_active_protocols_over_stale_graph() {
-        let mut graph = focus_graph();
-        graph.available_protocols = vec!["TCP".into(), "UDP".into()];
-        // Stale graph claims TCP is active, while live selection has UDP + DNS.
-        graph.active_protocols = vec!["TCP".into()];
-
+    fn view_menu_bilingual_labels_and_override_dot_reflect_rank_related_and_overflow_only() {
+        let graph = focus_graph();
         let ctx = egui::Context::default();
-        ctx.style_mut(|s| s.animation_time = 0.0);
-        let run = |time: f64, active: &[String], events: Vec<egui::Event>| {
+        let run = |time: f64| {
             ctx.run(
                 egui::RawInput {
                     time: Some(time),
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(820.0, 520.0))),
-                    events,
                     ..Default::default()
                 },
                 |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         ui.horizontal(|ui| {
                             theme::control_row(ui);
-                            let _ = show_view_menu(ui, Some(&graph), !active.is_empty(), active, true);
+                            let _ = show_view_menu(ui, Some(&graph), true, true);
                         });
                     });
                 },
             )
         };
-
-        let live = vec!["UDP".to_owned(), "DNS".to_owned()];
-        let initial = run(0.1, &live, vec![]);
-        let trigger = label_center(&initial, "视图");
-        let _ = run(
-            0.2,
-            &live,
-            vec![
-                egui::Event::PointerMoved(trigger),
-                egui::Event::PointerButton {
-                    pos: trigger,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-        let _ = run(
-            0.25,
-            &live,
-            vec![egui::Event::PointerButton {
-                pos: trigger,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-        );
-        let opened = run(0.3, &live, vec![]);
-        let pill_fill = |output: &egui::FullOutput, label: &str| {
-            let pos = label_center(output, label);
-            output
-                .shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Rect(r) if r.rect.contains(pos) && r.rect.width() < 160.0 => {
-                        Some((r.rect.area(), r.fill))
-                    }
-                    _ => None,
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(_, fill)| fill)
+        let has_accent_dot = |out: &egui::FullOutput| {
+            out.shapes.iter().any(|s| matches!(
+                &s.shape,
+                egui::Shape::Circle(c) if c.fill == theme::ACCENT && (c.radius - 2.5).abs() < 0.1
+            ))
         };
-        assert_eq!(pill_fill(&opened, "UDP"), Some(theme::SELECTION));
-        assert_eq!(pill_fill(&opened, "DNS"), Some(theme::SELECTION));
-        assert_eq!(pill_fill(&opened, "TCP"), Some(theme::CARD_BG));
-        assert_eq!(pill_fill(&opened, "全部"), Some(theme::CARD_BG));
 
-        // Clearing live active_protocols immediately selects "全部" even though graph.active_protocols is stale.
-        let cleared = run(0.4, &[], vec![]);
-        assert_eq!(pill_fill(&cleared, "全部"), Some(theme::SELECTION));
-        assert_eq!(pill_fill(&cleared, "TCP"), Some(theme::CARD_BG));
-        assert_eq!(pill_fill(&cleared, "UDP"), Some(theme::CARD_BG));
+        // Mode change alone is reflected in the button label ("视图 · IP" / "View · IP") without an override dot.
+        super::super::presentation::change(&ctx, |s| s.language = crate::i18n::Language::ZhCn);
+        indexed::activate(
+            &ctx,
+            &indexed::PageOptions {
+                rank: Rank::Bytes,
+                mode: TopologyMode::Ip,
+                page: 0,
+                search: String::new(),
+                related_only: false,
+            },
+        );
+        let zh_ip = run(0.1);
+        label_center(&zh_ip, "视图 · IP");
+        assert!(!has_accent_dot(&zh_ip));
+
+        super::super::presentation::change(&ctx, |s| s.language = crate::i18n::Language::En);
+        let en_ip = run(0.2);
+        label_center(&en_ip, "View · IP");
+        assert!(!has_accent_dot(&en_ip));
+
+        // Non-default sort rank or related_only lights up the override indicator dot.
+        indexed::activate(
+            &ctx,
+            &indexed::PageOptions {
+                rank: Rank::Packets,
+                mode: TopologyMode::Port,
+                page: 0,
+                search: String::new(),
+                related_only: false,
+            },
+        );
+        let en_port_ranked = run(0.3);
+        label_center(&en_port_ranked, "View · Port");
+        assert!(has_accent_dot(&en_port_ranked));
     }
 
     #[test]
@@ -5996,23 +6140,23 @@ mod tests {
 
         let graph = focus_graph();
         let view = View::new(&graph, 860.0);
-        let (initial, _) = view.view_menu_frame(0.1, vec![], true);
-        let menu_anchor = label_center(&initial, "视图");
+        let (initial, _) = view.view_menu_frame(0.1, vec![], false);
+        let menu_anchor = label_center(&initial, "视图 · 应用");
         let left_pos = label_center(&initial, "curl");
         let right_pos = label_center(&initial, "192.0.2.1");
         let blank_canvas = pos2((left_pos.x + right_pos.x) * 0.5, left_pos.y + ROW_HEIGHT * 2.5);
 
-        // Open `视图 ▾` popup.
+        // Open `视图 · 应用 ▾` popup.
         assert_eq!(
-            view.click_with_view_menu(0.2, menu_anchor, egui::PointerButton::Primary, true),
+            view.click_with_view_menu(0.2, menu_anchor, egui::PointerButton::Primary, false),
             None
         );
-        let _ = view.view_menu_frame(0.3, vec![], true);
+        let _ = view.view_menu_frame(0.3, vec![], false);
         assert!(view.ctx.memory(|m| m.any_popup_open()));
 
-        // Clicking blank topology canvas outside `视图 ▾` must close the popup ONLY (no ClearSelection).
+        // Clicking blank topology canvas outside `视图 · 应用 ▾` must close the popup ONLY (no ClearSelection).
         assert_eq!(
-            view.click_with_view_menu(0.4, blank_canvas, egui::PointerButton::Primary, true),
+            view.click_with_view_menu(0.4, blank_canvas, egui::PointerButton::Primary, false),
             None,
             "outside click dismissing 视图 ▾ onto blank topology canvas must not clear active filters"
         );
@@ -6023,7 +6167,7 @@ mod tests {
 
         // A subsequent blank canvas click with no popup open clears filters normally.
         assert_eq!(
-            view.click_with_view_menu(0.6, blank_canvas, egui::PointerButton::Primary, true),
+            view.click_with_view_menu(0.6, blank_canvas, egui::PointerButton::Primary, false),
             Some(ClearSelection)
         );
     }

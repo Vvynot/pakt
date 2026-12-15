@@ -3,7 +3,7 @@
   <assemblyIdentity
     type="win32"
     name="Pakt"
-    version="0.21.14.134"
+    version="0.21.15.135"
     processorArchitecture="amd64"
   />
   <description>Pakt — Native Packet &amp; Topology Workbench</description>

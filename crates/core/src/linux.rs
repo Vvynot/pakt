@@ -845,6 +845,15 @@ mod native {
         seconds: u64,
         destination: impl AsRef<Path>,
     ) -> Result<CaptureStats, String> {
+        capture_to_pcap_interruptible(interface, seconds, destination, &AtomicBool::new(false))
+    }
+
+    pub fn capture_to_pcap_interruptible(
+        interface: &str,
+        seconds: u64,
+        destination: impl AsRef<Path>,
+        stop: &AtomicBool,
+    ) -> Result<CaptureStats, String> {
         if seconds == 0 || seconds > 3600 {
             return Err("capture duration must be 1..=3600 seconds".into());
         }
@@ -872,10 +881,10 @@ mod native {
             let end = Instant::now() + Duration::from_secs(seconds);
             let mut count = 0;
             let mut truncated = 0;
-            while Instant::now() < end {
+            while Instant::now() < end && !stop.load(Ordering::Acquire) {
                 let wait = end
                     .saturating_duration_since(Instant::now())
-                    .min(Duration::from_secs(1));
+                    .min(Duration::from_millis(100));
                 if let Some(frame) = socket.receive(wait).map_err(|e| e.to_string())? {
                     truncated += u64::from(frame.original_len as usize > frame.data.len());
                     writer
@@ -1480,9 +1489,9 @@ mod native {
 
 #[cfg(target_os = "linux")]
 pub use native::{
-    capture_to_pcap, list_interfaces, CaptureError, CaptureStats, CapturedFrame, ErrorKind,
-    InterfaceInfo, LinuxCapture, LinuxProcessResolver, Outcome, PacketSocket, State, Stats,
-    SNAPLEN,
+    capture_to_pcap, capture_to_pcap_interruptible, list_interfaces, CaptureError, CaptureStats,
+    CapturedFrame, ErrorKind, InterfaceInfo, LinuxCapture, LinuxProcessResolver, Outcome,
+    PacketSocket, State, Stats, SNAPLEN,
 };
 
 #[cfg(test)]

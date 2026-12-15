@@ -3,7 +3,7 @@
 //! Call the production record validator inside `validate` while the lease is held.
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 use std::{
-    ffi::{c_char, CString},
+    ffi::CString,
     fs::File,
     io,
     os::{
@@ -13,38 +13,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[cfg(target_os = "macos")]
-const O_NOFOLLOW: i32 = 0x100;
-#[cfg(target_os = "macos")]
-const O_DIRECTORY: i32 = 0x100000;
-#[cfg(target_os = "macos")]
-const O_CLOEXEC: i32 = 0x1000000;
-#[cfg(target_os = "linux")]
-const O_NOFOLLOW: i32 = 0x20000;
-#[cfg(target_os = "linux")]
-const O_DIRECTORY: i32 = 0x10000;
-#[cfg(target_os = "linux")]
-const O_CLOEXEC: i32 = 0x80000;
-const LOCK_SH: i32 = 1;
-const LOCK_EX: i32 = 2;
-const LOCK_NB: i32 = 4;
 use crate::recording_library::LIBRARY_DIR;
 
-unsafe extern "C" {
-    fn openat(fd: i32, path: *const c_char, flags: i32, ...) -> i32;
-    fn flock(fd: i32, op: i32) -> i32;
-    fn geteuid() -> u32;
-}
 fn invalid(s: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s)
 }
 fn child(parent: &File, name: &str) -> io::Result<File> {
     let name = CString::new(name).map_err(|_| invalid("invalid name"))?;
     let fd = unsafe {
-        openat(
+        libc::openat(
             parent.as_raw_fd(),
             name.as_ptr(),
-            O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC,
+            libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC,
         )
     };
     if fd < 0 {
@@ -55,7 +35,7 @@ fn child(parent: &File, name: &str) -> io::Result<File> {
 fn private_dir(file: &File, device: Option<u64>) -> io::Result<()> {
     let m = file.metadata()?;
     if !m.is_dir()
-        || m.uid() != unsafe { geteuid() }
+        || m.uid() != unsafe { libc::geteuid() }
         || m.mode() & 0o077 != 0
         || device.is_some_and(|d| d != m.dev())
     {
@@ -163,9 +143,13 @@ impl ManagedRecordLease {
         let record = child(&captures, id)?;
         private_dir(&record, Some(device))?;
         if unsafe {
-            flock(
+            libc::flock(
                 record.as_raw_fd(),
-                (if exclusive { LOCK_EX } else { LOCK_SH }) | LOCK_NB,
+                (if exclusive {
+                    libc::LOCK_EX
+                } else {
+                    libc::LOCK_SH
+                }) | libc::LOCK_NB,
             )
         } != 0
         {

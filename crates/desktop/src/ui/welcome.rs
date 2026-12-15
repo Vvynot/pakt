@@ -63,12 +63,7 @@ impl Analyzer {
         ui.add_space(14.);
         theme::control_row(ui);
         if self.remote.is_connected() || self.remote.is_connecting() {
-            let width = if self.remote.is_connected() {
-                78. + theme::control_width(ui, crate::i18n::t(lang, "Start Listening", "开始监听"))
-            } else {
-                theme::control_width(ui, crate::i18n::t(lang, "Cancel", "取消"))
-                    + theme::control_width(ui, crate::i18n::t(lang, "Connecting…", "正在连接…"))
-            } + ui.spacing().item_spacing.x;
+            let width = remote_starter_action_width(ui, lang, self.remote.is_connected());
             ui.allocate_ui_with_layout(
                 Vec2::new(ui.available_width().min(width), 32.),
                 egui::Layout::left_to_right(egui::Align::Center),
@@ -152,7 +147,7 @@ impl Analyzer {
                     }
                     let lang = crate::i18n::current(&ctx);
                     ui.label(
-                        RichText::new(crate::i18n::t(lang, "Protocol Analyzer", "协议分析器"))
+                        RichText::new("Pakt")
                             .color(theme::INK)
                             .size(22.)
                             .strong(),
@@ -292,4 +287,83 @@ fn identity(p: &egui::Painter, r: Rect) {
     p.circle_filled(hub, 16., theme::SELECTION);
     p.circle_stroke(hub, 12., Stroke::new(1.8_f32, theme::ACCENT));
     p.circle_filled(hub, 5.5, theme::ACCENT);
+}
+
+fn remote_starter_action_width(
+    ui: &egui::Ui,
+    lang: crate::i18n::Language,
+    connected: bool,
+) -> f32 {
+    let combo_w = if lang.is_en() { 96.0 } else { 78.0 };
+    let content_w = if connected {
+        combo_w
+            + theme::control_width(
+                ui,
+                crate::i18n::t(lang, "Start Listening", "开始监听"),
+            )
+            .max(theme::control_width(
+                ui,
+                crate::i18n::t(lang, "Preparing…", "正在准备…"),
+            ))
+    } else {
+        let status_w = [
+            crate::i18n::t(lang, "Connecting…", "正在连接…"),
+            crate::i18n::t(lang, "Starting service…", "正在启动服务…"),
+            crate::i18n::t(lang, "Restarting service…", "正在重启服务…"),
+        ]
+        .into_iter()
+        .map(|label| theme::control_width(ui, label))
+        .fold(0.0_f32, f32::max);
+        theme::control_width(ui, crate::i18n::t(lang, "Cancel", "取消")) + status_w
+    };
+    content_w + ui.spacing().item_spacing.x
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_starter_action_width_accommodates_english_combo_and_service_status() {
+        let ctx = egui::Context::default();
+        let mut style = (*ctx.style()).clone();
+        theme::configure(&mut style);
+        ctx.set_style(style);
+
+        for zoom in [1.0_f32, 1.2, 1.3] {
+            ctx.set_zoom_factor(zoom);
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    theme::control_row(ui);
+                    let en = crate::i18n::Language::En;
+                    let connected_w = remote_starter_action_width(ui, en, true);
+                    let needed_connected = 96.0
+                        + ui.spacing().item_spacing.x
+                        + theme::control_width(ui, "Start Listening");
+                    assert!(
+                        connected_w >= needed_connected,
+                        "connected width {connected_w} < needed {needed_connected} at zoom {zoom}"
+                    );
+                    assert!(
+                        connected_w <= 352.0,
+                        "connected width {connected_w} overflowed card inner width 352"
+                    );
+
+                    let connecting_w = remote_starter_action_width(ui, en, false);
+                    let needed_connecting = theme::control_width(ui, "Cancel")
+                        + ui.spacing().item_spacing.x
+                        + theme::metrics::Size::Regular.text_width(ui, "Restarting service…");
+                    assert!(
+                        connecting_w >= needed_connecting,
+                        "connecting width {connecting_w} < needed {needed_connecting} at zoom {zoom}"
+                    );
+                    assert!(
+                        connecting_w <= 352.0,
+                        "connecting width {connecting_w} overflowed card inner width 352"
+                    );
+                });
+            });
+        }
+        theme::sync_thread_language(&egui::Context::default());
+    }
 }

@@ -13,6 +13,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 pub(crate) use viewer::Client;
+#[cfg(test)]
+pub(crate) use viewer::TestParent;
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -215,6 +217,10 @@ struct Snapshot {
     pub(super) open_page: Option<String>,
     #[serde(default)]
     pub(super) open_page_seq: u64,
+    #[serde(default)]
+    pub(super) open_file: Option<String>,
+    #[serde(default)]
+    pub(super) open_file_seq: u64,
     #[serde(default)]
     pub(super) focus_watch_rule: Option<serde_json::Value>,
     #[serde(default)]

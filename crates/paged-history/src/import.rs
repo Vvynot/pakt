@@ -15,6 +15,33 @@ use std::{
 mod progress;
 pub use progress::{ImportControl, ImportPhase};
 
+/// Marks errors originating from the input capture file itself (missing/unreadable
+/// source, truncated/invalid/unsupported PCAP or PCAPNG bytes) rather than the
+/// cache/scratch destination directory.
+#[derive(Debug)]
+pub(crate) struct SourceImportError(pub(crate) Box<dyn std::error::Error + Send + Sync>);
+
+impl std::fmt::Display for SourceImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for SourceImportError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_ref())
+    }
+}
+
+pub(crate) fn unwrap_source_error(
+    error: Box<dyn std::error::Error + Send + Sync>,
+) -> Box<dyn std::error::Error + Send + Sync> {
+    match error.downcast::<SourceImportError>() {
+        Ok(source) => source.0,
+        Err(other) => other,
+    }
+}
+
 /// Inline-payload import (used for tests or live-replay simulations without a
 /// separate canonical recording file).
 pub fn capture_inline(
@@ -53,6 +80,7 @@ pub fn capture_inline(
 /// SQLite index.
 pub fn capture_offsets(input: &Path, directory: &Path) -> Result<(usize, f64)> {
     capture_offsets_with_progress(input, directory, &ImportControl::default())
+        .map_err(unwrap_source_error)
 }
 
 pub(crate) fn capture_offsets_with_progress(
@@ -60,21 +88,53 @@ pub(crate) fn capture_offsets_with_progress(
     directory: &Path,
     progress: &ImportControl,
 ) -> Result<(usize, f64)> {
+    capture_offsets_impl(input, directory, true, progress)
+}
+
+pub(crate) fn capture_offsets_in_existing_dir_with_progress(
+    input: &Path,
+    directory: &Path,
+    progress: &ImportControl,
+) -> Result<(usize, f64)> {
+    capture_offsets_impl(input, directory, false, progress)
+}
+
+fn capture_offsets_impl(
+    input: &Path,
+    directory: &Path,
+    create_dir: bool,
+    progress: &ImportControl,
+) -> Result<(usize, f64)> {
     let started = Instant::now();
     progress.check()?;
-    let mut input_file = File::open(input)?;
-    let identity = Identity::of(&input_file)?;
+    let mut input_file = File::open(input).map_err(|e| SourceImportError(e.into()))?;
+    let identity = Identity::of(&input_file).map_err(SourceImportError)?;
     let mut magic = [0; 4];
-    input_file.read_exact(&mut magic)?;
-    input_file.rewind()?;
+    input_file
+        .read_exact(&mut magic)
+        .map_err(|e| SourceImportError(e.into()))?;
+    input_file
+        .rewind()
+        .map_err(|e| SourceImportError(e.into()))?;
     let label = if magic == [0x0a, 0x0d, 0x0d, 0x0a] {
         "pcapng"
     } else {
         "pcap"
     };
-    let (mut writer, recording) = Writer::create_located(directory, label, || {
-        Recording::copy_with_progress(directory, &mut input_file, identity, identity.len(), progress)
-    })?;
+    let copy = || {
+        Recording::copy_with_progress(
+            directory,
+            &mut input_file,
+            identity,
+            identity.len(),
+            progress,
+        )
+    };
+    let (mut writer, recording) = if create_dir {
+        Writer::create_located(directory, label, copy)?
+    } else {
+        Writer::create_located_in_existing(directory, label, copy)?
+    };
     let result = index_private_copy(&mut writer, &recording, identity.len(), progress);
     if result.is_err() && progress.is_cancelled() {
         writer.abandon_private_import();
@@ -88,10 +148,9 @@ fn index_private_copy(
     total_bytes: u64,
     progress: &ImportControl,
 ) -> Result<usize> {
-    let mut source = FileCaptureStream::new(BufReader::with_capacity(
-        256 * 1024,
-        recording.stream_handle()?,
-    ))?;
+    let stream = recording.stream_handle()?;
+    let mut source = FileCaptureStream::new(BufReader::with_capacity(256 * 1024, stream))
+        .map_err(|e| SourceImportError(e.into()))?;
     let mut total = 0usize;
     let mut bytes = 0;
     loop {
@@ -102,11 +161,15 @@ fn index_private_copy(
         })?;
         let added = writer.append_located(|| {
             progress.check()?;
-            let Some((frame, raw_offset)) = source.next_located()? else {
+            let Some((frame, raw_offset)) = source
+                .next_located()
+                .map_err(|e| SourceImportError(e.into()))?
+            else {
                 return Ok(None);
             };
-            let offset =
-                raw_offset.ok_or("capture stream frame does not have a raw payload offset")?;
+            let offset = raw_offset.ok_or_else(|| {
+                SourceImportError("capture stream frame does not have a raw payload offset".into())
+            })?;
             bytes = offset.saturating_add(frame.observation.data.len() as u64);
             Ok(Some((frame, offset)))
         })?;
@@ -116,12 +179,10 @@ fn index_private_copy(
         }
     }
     recording.validate()?;
-    writer.seal_with_progress(
-        &source
-            .metadata()
-            .ok_or("source never reached a valid EOF")?,
-        progress,
-    )?;
+    let metadata = source
+        .metadata()
+        .ok_or_else(|| SourceImportError("source never reached a valid EOF".into()))?;
+    writer.seal_with_progress(&metadata, progress)?;
     progress.update(ImportPhase::Verifying)?;
     Ok(total)
 }
@@ -322,10 +383,16 @@ impl<R: BufRead> PcapngLocators<R> {
                         | u64::from(Self::word(&body[8..12], le));
                     let cap = Self::word(&body[12..16], le) as usize;
                     let orig = Self::word(&body[16..20], le);
-                    let padded = (cap + 3) & !3;
+                    let padded = cap
+                        .checked_add(3)
+                        .map(|n| n & !3)
+                        .ok_or("invalid PCAPNG enhanced packet length")?;
+                    let needed = 20usize
+                        .checked_add(padded)
+                        .ok_or("invalid PCAPNG enhanced packet length")?;
                     if cap > orig as usize
                         || (snap != 0 && cap > snap as usize)
-                        || 20 + padded > body.len()
+                        || needed > body.len()
                     {
                         return Err("invalid PCAPNG enhanced packet length".into());
                     }
@@ -369,5 +436,84 @@ impl<R: BufRead> PcapngLocators<R> {
             return Err("PCAPNG locator did not cover canonical file".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PcapngLocators;
+    use protocol_analyzer_core::Observation;
+    use std::io::Cursor;
+
+    fn block(kind: u32, body: &[u8]) -> Vec<u8> {
+        let len = (12 + body.len()) as u32;
+        let mut out = Vec::with_capacity(len as usize);
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(&len.to_le_bytes());
+        out
+    }
+
+    fn shb_and_idb() -> Vec<u8> {
+        let mut shb = Vec::new();
+        shb.extend_from_slice(&0x1a2b_3c4du32.to_le_bytes());
+        shb.extend_from_slice(&1u16.to_le_bytes());
+        shb.extend_from_slice(&0u16.to_le_bytes());
+        shb.extend_from_slice(&(-1i64).to_le_bytes());
+        let mut idb = Vec::new();
+        idb.extend_from_slice(&1u16.to_le_bytes());
+        idb.extend_from_slice(&0u16.to_le_bytes());
+        idb.extend_from_slice(&0u32.to_le_bytes()); // snaplen = unlimited
+        let mut out = block(0x0a0d_0d0a, &shb);
+        out.extend_from_slice(&block(1, &idb));
+        out
+    }
+
+    #[test]
+    fn pcapng_locator_rejects_overflowing_epb_captured_lengths_cleanly() {
+        let dummy_obs = Observation {
+            timestamp_ticks: Some(0),
+            ticks_per_second: Some(1_000_000),
+            timestamp_offset_seconds: Some(0),
+            interface_id: 0,
+            section: 0,
+            linktype: 1,
+            original_len: 4,
+            data: vec![1, 2, 3, 4],
+        };
+
+        for bad_cap in [u32::MAX, u32::MAX - 2, u32::MAX - 16, 1024] {
+            let mut stream = shb_and_idb();
+            let mut epb = Vec::new();
+            epb.extend_from_slice(&0u32.to_le_bytes()); // interface_id
+            epb.extend_from_slice(&0u32.to_le_bytes()); // ts_high
+            epb.extend_from_slice(&0u32.to_le_bytes()); // ts_low
+            epb.extend_from_slice(&bad_cap.to_le_bytes()); // cap_len
+            epb.extend_from_slice(&u32::MAX.to_le_bytes()); // orig_len
+            stream.extend_from_slice(&block(6, &epb));
+
+            let mut locator = PcapngLocators::new(Cursor::new(stream.as_slice()), stream.len() as u64);
+            let err = locator.match_record(&dummy_obs).unwrap_err();
+            assert!(
+                err.to_string().contains("invalid PCAPNG enhanced packet length"),
+                "cap={bad_cap}: {err}"
+            );
+        }
+
+        // Valid EPB still matches cleanly.
+        let mut stream = shb_and_idb();
+        let epb_offset = stream.len() as u64;
+        let mut epb = Vec::new();
+        epb.extend_from_slice(&0u32.to_le_bytes());
+        epb.extend_from_slice(&0u32.to_le_bytes());
+        epb.extend_from_slice(&0u32.to_le_bytes());
+        epb.extend_from_slice(&4u32.to_le_bytes());
+        epb.extend_from_slice(&4u32.to_le_bytes());
+        epb.extend_from_slice(&[1, 2, 3, 4]);
+        stream.extend_from_slice(&block(6, &epb));
+        let mut locator = PcapngLocators::new(Cursor::new(stream.as_slice()), stream.len() as u64);
+        assert_eq!(locator.match_record(&dummy_obs).unwrap(), epb_offset + 28);
+        locator.finish().unwrap();
     }
 }

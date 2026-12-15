@@ -193,20 +193,19 @@ impl DocumentMenu {
             Vec2::splat(theme::metrics::ICON),
         );
         theme::controls::chevron(ui, icon, theme::MUTED, menu.inner.is_some());
+        let lang = crate::i18n::current(ui.ctx());
+        let enabled = ui.is_enabled();
+        let menu_kind = if self.host.is_some() {
+            crate::i18n::t(lang, "Remote host & sessions", "远端主机与会话")
+        } else {
+            crate::i18n::t(lang, "File menu", "文件菜单")
+        };
+        let title = &self.title;
         response.widget_info(|| {
-            let lang = crate::i18n::current(ui.ctx());
             egui::WidgetInfo::labeled(
                 egui::WidgetType::Button,
-                ui.is_enabled(),
-                format!(
-                    "{} · {}",
-                    if self.host.is_some() {
-                        crate::i18n::t(lang, "Remote host & sessions", "远端主机与会话")
-                    } else {
-                        crate::i18n::t(lang, "File menu", "文件菜单")
-                    },
-                    self.title
-                ),
+                enabled,
+                format!("{menu_kind} · {title}"),
             )
         });
         response
@@ -636,6 +635,7 @@ impl Analyzer {
                         }
                         if remote != self.remote.open {
                             self.show_settings = false;
+                            self.clear_pending_storage_confirmations();
                             if remote {
                                 self.drawer_open = false;
                             }
@@ -668,6 +668,34 @@ mod tests {
                     });
                 });
             }
+        }
+    }
+
+    #[test]
+    fn document_menu_with_accesskit_enabled_does_not_deadlock() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        crate::i18n::set(&ctx, crate::i18n::Language::En);
+        for host in [None, Some(theme::ACTIVE)] {
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let menu = DocumentMenu {
+                        title: "sample.pcapng".into(),
+                        hint: "Sample capture".into(),
+                        width: 240.0,
+                        unsaved: false,
+                        live_recording: false,
+                        host,
+                    };
+                    menu.show(ui, |ui| {
+                        let _ = ui.label("Menu item");
+                    });
+                });
+            });
+            assert!(
+                out.platform_output.accesskit_update.is_some(),
+                "AccessKit tree update must be produced without deadlocking"
+            );
         }
     }
 }
