@@ -67,6 +67,7 @@ When modifying packaging scripts, Windows manifests, or fixture generators, also
 
 ```bash
 python3 -m py_compile scripts/*.py
+python3 scripts/check_docs_links.py
 python3 -c 'import xml.etree.ElementTree as ET; ET.parse("crates/desktop/assets/ProtocolAnalyzer.manifest")'
 ```
 
@@ -85,7 +86,7 @@ Before requesting review, verify that:
 - [ ] `RUSTFLAGS="-D warnings" cargo check --workspace --bins --tests --locked` passes cleanly.
 - [ ] `cargo test --workspace --locked -- --test-threads=2` passes with new unit/regression tests covering your change.
 - [ ] Cross-platform `#[cfg(...)]` boundaries compile cleanly (or platform-specific impacts are called out in the PR description).
-- [ ] Documentation (`README.md`, `README.zh-CN.md`, `docs/`, `CHANGELOG.md`) is updated if user-visible behavior, CLI flags, or permissions changed.
+- [ ] Documentation (`README.md`, `docs/`, `CHANGELOG.md`) is updated if user-visible behavior, CLI flags, or permissions changed, and `python3 scripts/check_docs_links.py` passes.
 - [ ] No real captures, personal identifiers, or build artifacts are included in the diff.
 
 ## License

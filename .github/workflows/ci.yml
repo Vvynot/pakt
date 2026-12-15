@@ -120,7 +120,11 @@ jobs:
             scripts/package_windows.py \
             scripts/audit_windows_demo.py \
             scripts/package_mac_local.py \
-            scripts/package_linux.py
+            scripts/package_linux.py \
+            scripts/check_docs_links.py
+
+      - name: Verify relative Markdown documentation links
+        run: python3 scripts/check_docs_links.py
 
       - name: Validate Windows PerMonitorV2 manifest XML
         run: |

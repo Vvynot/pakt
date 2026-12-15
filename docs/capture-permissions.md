@@ -37,6 +37,7 @@ Pakt requires **zero third-party drivers** on Windows—no Npcap or WinPcap inst
 ### Automatic UAC Elevation vs. Unprivileged CLI & Dev Builds
 
 - Release builds of `Pakt.exe` embed `crates/desktop/assets/ProtocolAnalyzer.manifest` with `requestedExecutionLevel level="requireAdministrator"`, so double-clicking `Pakt.exe` prompts for UAC Administrator elevation automatically and local live capture works out of the box.
+- Because `explorer.exe` runs at Medium Integrity Level while elevated `Pakt.exe` runs at High IL, Pakt explicitly whitelists `WM_DROPFILES`/`WM_COPYDATA`/`WM_COPYGLOBALDATA` (drag-and-drop) and `WM_TRAY_CALLBACK`/`WM_COMMAND`/`WM_CONTEXTMENU`/`TaskbarCreated` (bottom-right system tray & native Fluent Quick Monitor flyout) via `ChangeWindowMessageFilterEx`.
 - Debug and test builds embed `crates/desktop/assets/ProtocolAnalyzer.dev.manifest` (`level="asInvoker"`) so `cargo test` and local development runs stay unelevated; you can override the embedded level at build time with `PAKT_WIN_EXECUTION_LEVEL=asInvoker` or `PAKT_WIN_EXECUTION_LEVEL=requireAdministrator`.
 - `tools\pakt-cli.exe` (`protocol-analyzer-cli.exe`) stays unprivileged for offline CLI workflows; to run **local live capture** from the CLI, launch your terminal with **Run as administrator**.
 
