@@ -3148,8 +3148,31 @@ fn recovered_index_preserves_current_session_and_offers_only_committed_preview()
         &mut app,
         timeline_pointer(settings, egui::PointerButton::Primary, false),
     );
-    let settings_view = render(&mut app, vec![]);
-    let advanced = bounds(&settings_view, "高级诊断").unwrap();
+    let mut settings_view = render(&mut app, vec![]);
+    let advanced = if let Some(pos) = bounds(&settings_view, "高级诊断") {
+        pos
+    } else {
+        let anchor = bounds(&settings_view, "减弱界面动效")
+            .or_else(|| bounds(&settings_view, "界面和文字大小"))
+            .unwrap();
+        for _ in 0..8 {
+            settings_view = render(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(anchor),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -180.0),
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            if bounds(&settings_view, "高级诊断").is_some() {
+                break;
+            }
+        }
+        bounds(&settings_view, "高级诊断").unwrap()
+    };
     render(
         &mut app,
         timeline_pointer(advanced, egui::PointerButton::Primary, true),
@@ -7676,20 +7699,26 @@ fn chart_style_defaults_to_smooth_and_keeps_session_choice_on_load() {
 
     // Scroll inside the General settings page to verify timeline and collapsible diagnostics cards.
     let scroll_anchor = bounds(&general, "减弱界面动效").unwrap().center();
-    let _ = render(vec![
+    let mut scrolled = render(vec![
         egui::Event::PointerMoved(scroll_anchor),
         egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -260.0),
+            delta: egui::vec2(0.0, -340.0),
             modifiers: egui::Modifiers::NONE,
         },
     ]);
-    let mut scrolled = render(vec![]);
     for _ in 0..24 {
         if bounds(&scrolled, "高级诊断").is_some() {
             break;
         }
-        scrolled = render(vec![]);
+        scrolled = render(vec![
+            egui::Event::PointerMoved(scroll_anchor),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -60.0),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
     }
     for label in [
         "柱状",

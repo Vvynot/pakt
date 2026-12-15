@@ -35,7 +35,7 @@ pub(super) fn show_window(
     }
     let screen = ctx.screen_rect();
     let width = (screen.width() - 64.0).clamp(220.0, 560.0);
-    let page_height = (screen.height() - 144.0).clamp(160.0, 440.0);
+    let page_height = (screen.height() - 144.0).clamp(160.0, 500.0);
     let topic_id = Id::new("settings-topic");
     let mut topic = ctx
         .data(|data| data.get_temp::<Topic>(topic_id))
