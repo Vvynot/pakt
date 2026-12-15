@@ -3358,10 +3358,39 @@ fn settings_general_uses_three_segmented_tabs_and_subtracts_legacy_clutter() {
     };
     let _ = render(vec![]);
     let settings = render(vec![]);
-    let has_text = |needle: &str| {
-        settings.shapes.iter().any(|shape| match &shape.shape {
-            egui::Shape::Text(text) => text.galley.text() == needle,
+    let anchor = settings
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) if text.galley.text() == "减弱界面动效" => {
+                Some(Rect::from_min_size(text.pos, text.galley.size()).center())
+            }
+            _ => None,
+        })
+        .unwrap_or(Pos2::new(640.0, 400.0));
+    let mut scrolled = settings.clone();
+    for _ in 0..8 {
+        if scrolled.shapes.iter().any(|shape| match &shape.shape {
+            egui::Shape::Text(text) => text.galley.text() == "高级诊断",
             _ => false,
+        }) {
+            break;
+        }
+        scrolled = render(vec![
+            egui::Event::PointerMoved(anchor),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -180.0),
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]);
+    }
+    let has_text = |needle: &str| {
+        [&settings, &scrolled].into_iter().any(|out| {
+            out.shapes.iter().any(|shape| match &shape.shape {
+                egui::Shape::Text(text) => text.galley.text() == needle,
+                _ => false,
+            })
         })
     };
     for expected in ["通用", "采集", "远端", "界面与状态栏", "时间轴与轨道", "高级诊断"] {
