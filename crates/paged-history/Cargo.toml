@@ -1,0 +1,30 @@
+[package]
+name = "protocol-analyzer-paged-history"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Pakt paged SQLite-backed packet history and query index"
+publish = false
+
+[lib]
+name = "protocol_analyzer_paged_history"
+path = "src/lib.rs"
+
+[[bin]]
+name = "paged-history-bench"
+path = "src/main.rs"
+
+[dependencies]
+protocol-analyzer-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The portable Windows desktop cannot rely on sqlite3.dll being installed.
+[target.'cfg(windows)'.dependencies]
+libsqlite3-sys = { version = "0.41.0", features = ["bundled"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO"] }

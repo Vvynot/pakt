@@ -1,0 +1,384 @@
+//! Cross-platform window activation, visibility, and platform tray helpers.
+//! Ensures close-interception dialogs never stay trapped inside a hidden or
+//! minimized window, and toggles macOS Dock presence dynamically so the Dock
+//! icon shows while the workbench is open and disappears when collapsed/minimized
+//! to the top Menu Bar.
+
+use eframe::egui;
+
+/// Show the macOS workbench in the Dock and Command+Tab while its window is open.
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) fn apply_mac_regular_policy() {
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    use objc2_foundation::MainThreadMarker;
+    if let Some(mtm) = MainThreadMarker::new() {
+        let app = NSApplication::sharedApplication(mtm);
+        let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    }
+}
+
+/// Hide the macOS workbench from the bottom Dock when minimized/collapsed to the
+/// top Menu Bar (NSStatusBar), leaving only the menu-bar icon visible.
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) fn hide_mac_workbench_to_menu_bar() {
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    use objc2_foundation::MainThreadMarker;
+    if let Some(mtm) = MainThreadMarker::new() {
+        let app = NSApplication::sharedApplication(mtm);
+        for window in app.windows().iter() {
+            if window.canBecomeKeyWindow() {
+                window.orderOut(None);
+            }
+        }
+        app.hide(None);
+        let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    }
+}
+
+/// Un-hide, de-minimize, and focus the workbench window so user actions from
+/// the top Menu Bar (macOS), bottom-right System Tray (Windows), post-auth
+/// recovery, or a close-interception modal always surface the window reliably.
+pub(crate) fn bring_workbench_to_front(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    if !cfg!(test) {
+        bring_native_window_to_front();
+    }
+    ctx.request_repaint();
+}
+
+/// Intercept a close request and immediately bring the workbench window to the
+/// front so any confirmation modal or status message is guaranteed visible.
+pub(crate) fn cancel_close_and_reveal(ctx: &egui::Context) {
+    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+    bring_workbench_to_front(ctx);
+}
+
+/// Intercept a close request and hide the window into the platform tray area
+/// (used on Windows so closing the window leaves only the bottom-right tray).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn hide_workbench_to_tray(ctx: &egui::Context) {
+    #[cfg(windows)]
+    if !cfg!(test) {
+        win32::record_main_window();
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+}
+
+#[cfg(target_os = "macos")]
+fn bring_native_window_to_front() {
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    use objc2_foundation::MainThreadMarker;
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let app = NSApplication::sharedApplication(mtm);
+    let _ = app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    app.unhide(None);
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+    for window in app.windows().iter() {
+        if !window.canBecomeKeyWindow() {
+            continue;
+        }
+        if window.isMiniaturized() {
+            window.deminiaturize(None);
+        }
+        window.makeKeyAndOrderFront(None);
+    }
+}
+
+/// Dispatch native window restoration onto macOS AppKit's main queue from a
+/// background IPC reader thread so a hidden/minimized `Accessory` workbench
+/// always wakes up even when macOS pauses `RedrawRequested` for hidden windows.
+#[cfg(all(target_os = "macos", not(test)))]
+pub(crate) fn wake_mac_window_to_front_from_any_thread() {
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        static _dispatch_main_q: c_void;
+        fn dispatch_async_f(
+            queue: *const c_void,
+            context: *mut c_void,
+            work: extern "C" fn(*mut c_void),
+        );
+    }
+    extern "C" fn reveal_on_main(_: *mut c_void) {
+        bring_native_window_to_front();
+    }
+    // SAFETY: `_dispatch_main_q` is process-owned and `reveal_on_main` ignores context.
+    unsafe {
+        dispatch_async_f(
+            &raw const _dispatch_main_q,
+            std::ptr::null_mut(),
+            reveal_on_main,
+        );
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn is_main_window_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    !trimmed.is_empty()
+        && trimmed != "报文详情"
+        && (trimmed.contains("Pakt") || trimmed.contains("Protocol Analyzer"))
+}
+
+#[cfg(windows)]
+mod win32 {
+    use std::{
+        ffi::c_void,
+        sync::atomic::{AtomicIsize, Ordering},
+    };
+
+    type Hwnd = *mut c_void;
+    type Bool = i32;
+    type Wparam = usize;
+    type Lparam = isize;
+    type Lresult = isize;
+
+    const SW_SHOW: i32 = 5;
+    const SW_RESTORE: i32 = 9;
+    const GW_OWNER: u32 = 4;
+    const GWL_STYLE: i32 = -16;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_CAPTION: u32 = 0x00C0_0000;
+    const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+    const WM_GETTEXT: u32 = 0x000D;
+    const WM_PAINT: u32 = 0x000F;
+    const SMTO_ABORTIFHUNG: u32 = 0x0002;
+    const TITLE_QUERY_TIMEOUT_MS: u32 = 50;
+
+    static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcessId() -> u32;
+        fn GetCurrentThreadId() -> u32;
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(
+            cb: Option<unsafe extern "system" fn(Hwnd, Lparam) -> Bool>,
+            lparam: Lparam,
+        ) -> Bool;
+        fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
+        fn GetWindow(hwnd: Hwnd, cmd: u32) -> Hwnd;
+        fn GetWindowLongW(hwnd: Hwnd, index: i32) -> i32;
+        fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, max_count: i32) -> i32;
+        fn GetClassNameW(hwnd: Hwnd, class_name: *mut u16, max_count: i32) -> i32;
+        fn SendMessageTimeoutW(
+            hwnd: Hwnd,
+            msg: u32,
+            wparam: Wparam,
+            lparam: Lparam,
+            flags: u32,
+            timeout: u32,
+            result: *mut usize,
+        ) -> Lresult;
+        fn IsWindow(hwnd: Hwnd) -> Bool;
+        fn IsWindowVisible(hwnd: Hwnd) -> Bool;
+        fn IsIconic(hwnd: Hwnd) -> Bool;
+        fn ShowWindow(hwnd: Hwnd, cmd: i32) -> Bool;
+        fn ShowWindowAsync(hwnd: Hwnd, cmd: i32) -> Bool;
+        fn SetForegroundWindow(hwnd: Hwnd) -> Bool;
+        fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: Wparam, lparam: Lparam) -> Bool;
+    }
+
+    fn is_skipped_window_class(class_buf: &[u16], len: i32) -> bool {
+        if len <= 0 {
+            return false;
+        }
+        let slice = &class_buf[..(len as usize).min(class_buf.len())];
+        [
+            crate::tray_windows::TRAY_WINDOW_CLASS,
+            "IME",
+            "MSCTFIME UI",
+        ]
+        .iter()
+        .any(|name| slice.iter().copied().eq(name.encode_utf16()))
+    }
+
+    enum TitleQuery {
+        Ok(String),
+        TimedOut,
+    }
+
+    unsafe fn read_window_title(hwnd: Hwnd, win_tid: u32, current_tid: u32) -> TitleQuery {
+        let mut buf = [0u16; 256];
+        if win_tid == current_tid {
+            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            let count = if len > 0 {
+                (len as usize).min(buf.len())
+            } else {
+                0
+            };
+            TitleQuery::Ok(String::from_utf16_lossy(&buf[..count]))
+        } else {
+            // Cross-thread GetWindowTextW sends a synchronous WM_GETTEXT that can deadlock
+            // if the UI thread is blocked joining the tray thread during shutdown; use a
+            // bounded SendMessageTimeoutW instead.
+            let mut written: usize = 0;
+            let ok = SendMessageTimeoutW(
+                hwnd,
+                WM_GETTEXT,
+                buf.len(),
+                buf.as_mut_ptr() as Lparam,
+                SMTO_ABORTIFHUNG,
+                TITLE_QUERY_TIMEOUT_MS,
+                &mut written,
+            );
+            if ok == 0 {
+                return TitleQuery::TimedOut;
+            }
+            let count = written.min(buf.len());
+            TitleQuery::Ok(String::from_utf16_lossy(&buf[..count]))
+        }
+    }
+
+    unsafe fn is_main_window_candidate(
+        hwnd: Hwnd,
+        pid: u32,
+        current_tid: u32,
+        allow_timeout_for_cached: bool,
+    ) -> bool {
+        if hwnd.is_null() || IsWindow(hwnd) == 0 {
+            return false;
+        }
+        let mut win_pid: u32 = 0;
+        let win_tid = GetWindowThreadProcessId(hwnd, &mut win_pid);
+        if win_pid != pid
+            || !GetWindow(hwnd, GW_OWNER).is_null()
+            || ((GetWindowLongW(hwnd, GWL_STYLE) as u32) & WS_CAPTION) == 0
+            || ((GetWindowLongW(hwnd, GWL_EXSTYLE) as u32) & WS_EX_TOOLWINDOW) != 0
+        {
+            return false;
+        }
+        let mut class_buf = [0u16; 64];
+        let class_len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        if is_skipped_window_class(&class_buf, class_len) {
+            return false;
+        }
+        match read_window_title(hwnd, win_tid, current_tid) {
+            TitleQuery::Ok(title) => super::is_main_window_title(&title),
+            TitleQuery::TimedOut => allow_timeout_for_cached,
+        }
+    }
+
+    struct Search {
+        pid: u32,
+        current_tid: u32,
+        found: Hwnd,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: Hwnd, lparam: Lparam) -> Bool {
+        let state = &mut *(lparam as *mut Search);
+        if is_main_window_candidate(hwnd, state.pid, state.current_tid, false) {
+            state.found = hwnd;
+            return 0;
+        }
+        1
+    }
+
+    unsafe fn find_main_window() -> Option<Hwnd> {
+        let pid = GetCurrentProcessId();
+        let current_tid = GetCurrentThreadId();
+        let cached = MAIN_HWND.load(Ordering::Acquire) as Hwnd;
+        if is_main_window_candidate(cached, pid, current_tid, true) {
+            return Some(cached);
+        }
+        if !cached.is_null() {
+            MAIN_HWND.store(0, Ordering::Release);
+        }
+        let mut search = Search {
+            pid,
+            current_tid,
+            found: std::ptr::null_mut(),
+        };
+        EnumWindows(Some(enum_proc), (&mut search as *mut Search) as Lparam);
+        if !search.found.is_null() {
+            MAIN_HWND.store(search.found as isize, Ordering::Release);
+            Some(search.found)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn record_main_window() {
+        unsafe {
+            let _ = find_main_window();
+        }
+    }
+
+    pub(super) fn bring_to_front() {
+        unsafe {
+            let Some(hwnd) = find_main_window() else {
+                return;
+            };
+            let cmd = if IsIconic(hwnd) != 0 {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            };
+            let mut win_pid: u32 = 0;
+            let win_tid = GetWindowThreadProcessId(hwnd, &mut win_pid);
+            if win_tid == GetCurrentThreadId() {
+                ShowWindow(hwnd, cmd);
+            } else {
+                // Async avoids cross-thread SendMessage deadlock if the UI thread is
+                // concurrently tearing down the tray thread.
+                ShowWindowAsync(hwnd, cmd);
+            }
+            SetForegroundWindow(hwnd);
+            // Ensure winit dispatches WM_PAINT / RedrawRequested immediately once visible.
+            PostMessageW(hwnd, WM_PAINT, 0, 0);
+        }
+    }
+
+    pub(super) fn wake_hidden() {
+        unsafe {
+            let Some(hwnd) = find_main_window() else {
+                return;
+            };
+            if IsWindowVisible(hwnd) == 0 {
+                // Win32 suppresses synthetic WM_PAINT from RedrawWindow when WS_VISIBLE == 0.
+                // Posting WM_PAINT directly into the thread queue wakes winit's WndProc so
+                // eframe::App::update() can drain live capture or handle StopCapture while hidden.
+                PostMessageW(hwnd, WM_PAINT, 0, 0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn bring_native_window_to_front() {
+    win32::bring_to_front();
+}
+
+/// Wake a tray-hidden Windows workbench without toggling `WS_VISIBLE` behind winit's back.
+#[cfg(windows)]
+pub(crate) fn wake_hidden_native_window() {
+    win32::wake_hidden();
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn bring_native_window_to_front() {}
+
+#[cfg(test)]
+mod tests {
+    use super::is_main_window_title;
+
+    #[test]
+    fn main_window_title_filter_rejects_detached_inspector_and_empty_titles() {
+        assert!(is_main_window_title("Pakt"));
+        assert!(is_main_window_title("Pakt - demo.pcapng"));
+        assert!(is_main_window_title("Protocol Analyzer"));
+        assert!(is_main_window_title("Protocol Analyzer - demo.pcapng"));
+        assert!(!is_main_window_title("报文详情"));
+        assert!(!is_main_window_title(""));
+        assert!(!is_main_window_title("   "));
+        assert!(!is_main_window_title("Settings"));
+    }
+}

@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-and-test:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          - ubuntu-latest
+          - windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop & SQLite system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libsqlite3-dev \
+            libgtk-3-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libssl-dev
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check workspace with warnings denied
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo check --workspace --bins --tests --locked
+
+      - name: Run workspace test suite
+        run: cargo test --workspace --locked -- --test-threads=2
+
+  modular-builds:
+    name: Modular Crate Builds & Tests (Linux)
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: "-D warnings"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install SQLite headers only (verify zero GUI dependency)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsqlite3-dev
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check & test protocol-analyzer-core (--no-default-features offline kernel)
+        run: |
+          cargo check -p protocol-analyzer-core --no-default-features --tests --locked
+          cargo test -p protocol-analyzer-core --no-default-features --locked -- --test-threads=2
+
+      - name: Check & test protocol-analyzer-core (default capture-native)
+        run: |
+          cargo check -p protocol-analyzer-core --tests --locked
+          cargo test -p protocol-analyzer-core --locked -- --test-threads=2
+
+      - name: Check & test protocol-analyzer-paged-history
+        run: |
+          cargo check -p protocol-analyzer-paged-history --bins --tests --locked
+          cargo test -p protocol-analyzer-paged-history --locked -- --test-threads=2
+
+      - name: Check & test protocol-analyzer-agent
+        run: |
+          cargo check -p protocol-analyzer-agent --bins --tests --locked
+          cargo test -p protocol-analyzer-agent --locked -- --test-threads=2
+
+      - name: Check & test protocol-analyzer-cli
+        run: |
+          cargo check -p protocol-analyzer-cli --bins --tests --locked
+          cargo test -p protocol-analyzer-cli --locked -- --test-threads=2
+
+  packaging-and-web-lint:
+    name: Packaging Scripts, Manifest & Website Lint
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Byte-compile Python packaging and audit scripts
+        run: |
+          python3 -m py_compile \
+            scripts/package_windows.py \
+            scripts/audit_windows_demo.py \
+            scripts/package_mac_local.py \
+            scripts/package_linux.py
+
+      - name: Validate Windows PerMonitorV2 manifest XML
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          manifest = Path("crates/desktop/assets/ProtocolAnalyzer.manifest")
+          tree = ET.parse(manifest)
+          root = tree.getroot()
+          text = manifest.read_text(encoding="utf-8")
+          assert root.tag.endswith("assembly"), f"unexpected root element: {root.tag}"
+          assert "PerMonitorV2" in text, "manifest must declare PerMonitorV2 DPI awareness"
+          assert 'level="asInvoker"' in text, "manifest must declare asInvoker execution level"
+          print(f"OK: {manifest} ({root.tag})")
+          PY
+
+      - name: Validate website entrypoint files and JavaScript syntax
+        run: |
+          for file in website/index.html website/styles.css website/app.js; do
+            if [ ! -s "$file" ]; then
+              echo "Missing or empty required website asset: $file" >&2
+              exit 1
+            fi
+          done
+          node --check website/app.js

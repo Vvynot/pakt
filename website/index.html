@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light" data-lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pakt — Inspect the wire at 120 fps.</title>
+  <meta name="description" content="Pakt is a fast, native packet, timeline & topology workbench written in Rust for macOS, Windows, and Linux. Zero third-party kernel drivers, SQLite paged history, and 120 fps synchronized inspection.">
+  <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b0d12" media="(prefers-color-scheme: dark)">
+
+  <!-- Open Graph / Social -->
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://vvynot.github.io/pakt/">
+  <meta property="og:title" content="Pakt — Inspect the wire at 120 fps.">
+  <meta property="og:description" content="Fast, native packet, timeline & topology workbench in Rust for macOS, Windows, and Linux. Zero drivers. Bounded RAM.">
+  <meta property="og:image" content="https://vvynot.github.io/pakt/assets/og-card.svg">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Pakt — Inspect the wire at 120 fps.">
+  <meta name="twitter:description" content="Native Rust packet, timeline & topology workbench for macOS, Windows, and Linux.">
+  <meta name="twitter:image" content="https://vvynot.github.io/pakt/assets/og-card.svg">
+
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="icon" type="image/png" href="assets/pakt-icon.png">
+  <link rel="apple-touch-icon" href="assets/pakt-icon.png">
+  <link rel="stylesheet" href="styles.css">
+
+  <script>
+    (function () {
+      try {
+        var root = document.documentElement;
+        var savedTheme = localStorage.getItem('pakt-theme');
+        var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var theme = (savedTheme === 'light' || savedTheme === 'dark') ? savedTheme : (prefersDark ? 'dark' : 'light');
+        root.dataset.theme = theme;
+
+        var savedLang = localStorage.getItem('pakt-lang');
+        var navLang = (navigator.language || '').toLowerCase();
+        var lang = (savedLang === 'en' || savedLang === 'zh') ? savedLang : (navLang.indexOf('zh') === 0 ? 'zh' : 'en');
+        root.dataset.lang = lang;
+        root.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      } catch (_) {}
+    })();
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skipToContent">Skip to content</a>
+
+  <!-- Sticky Translucent Navigation -->
+  <header class="navbar" id="top">
+    <div class="container navbar-inner">
+      <a class="brand" href="#top" aria-label="Pakt Home">
+        <img class="brand-icon" src="assets/pakt-icon.png" alt="" width="28" height="28">
+        <span class="brand-name">Pakt</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features" data-i18n="navFeatures">Features</a>
+        <a href="#platforms" data-i18n="navPlatforms">Platforms</a>
+        <a href="#architecture" data-i18n="navArchitecture">Architecture</a>
+        <a href="#install" data-i18n="navInstall">Install</a>
+      </nav>
+
+      <div class="nav-actions">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button type="button" class="lang-btn" data-set-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="lang-btn" data-set-lang="zh" aria-pressed="false">中文</button>
+        </div>
+
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Toggle color theme" title="Toggle Light / Dark">
+          <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+
+        <a class="nav-github" href="https://github.com/Vvynot/pakt" target="_blank" rel="noopener noreferrer">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 1.5C6.2 1.5 1.5 6.2 1.5 12c0 4.64 3.01 8.58 7.18 9.97.53.1.72-.23.72-.51 0-.25-.01-1.08-.01-1.96-2.92.63-3.54-1.24-3.54-1.24-.48-1.21-1.17-1.53-1.17-1.53-.95-.65.07-.64.07-.64 1.06.07 1.61 1.09 1.61 1.09.94 1.6 2.46 1.14 3.06.87.09-.68.37-1.14.67-1.4-2.33-.26-4.78-1.16-4.78-5.18 0-1.14.41-2.08 1.08-2.81-.11-.26-.47-1.33.1-2.77 0 0 .88-.28 2.89 1.07a10.1 10.1 0 0 1 5.26 0c2-1.35 2.88-1.07 2.88-1.07.57 1.44.21 2.51.1 2.77.67.73 1.08 1.67 1.08 2.81 0 4.03-2.46 4.92-4.8 5.18.38.32.71.97.71 1.95 0 1.41-.01 2.55-.01 2.9 0 .28.19.61.73.51A10.5 10.5 0 0 0 22.5 12C22.5 6.2 17.8 1.5 12 1.5z"/>
+          </svg>
+          <span data-i18n="navGithub">GitHub</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero Section + Interactive Live Workbench -->
+    <section class="hero">
+      <div class="hero-backdrop" aria-hidden="true"></div>
+      <div class="container">
+        <div class="hero-copy">
+          <a class="version-pill" href="https://github.com/Vvynot/pakt/releases/latest" target="_blank" rel="noopener noreferrer">
+            <span class="pulse-dot" aria-hidden="true"></span>
+            <span class="mono" data-i18n="versionPill">v0.21.13 · Open Source · Rust</span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 5l7 7-7 7"/></svg>
+          </a>
+
+          <h1 class="hero-title" data-i18n="heroTitle">Inspect the wire at 120 fps.</h1>
+
+          <p class="hero-subtitle" data-i18n="heroSubtitle">
+            Synchronized log timelines, interactive bipartite topology, and bounded-memory SQLite paged history — with zero-driver native packet capture on macOS, Windows, and Linux.
+          </p>
+
+          <div class="hero-ctas">
+            <a class="btn btn-primary" id="hero-download-btn" href="https://github.com/Vvynot/pakt/releases/latest" target="_blank" rel="noopener noreferrer">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span id="hero-download-label">Download for macOS</span>
+            </a>
+
+            <a class="btn btn-secondary" href="https://github.com/Vvynot/pakt" target="_blank" rel="noopener noreferrer">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 1.5C6.2 1.5 1.5 6.2 1.5 12c0 4.64 3.01 8.58 7.18 9.97.53.1.72-.23.72-.51 0-.25-.01-1.08-.01-1.96-2.92.63-3.54-1.24-3.54-1.24-.48-1.21-1.17-1.53-1.17-1.53-.95-.65.07-.64.07-.64 1.06.07 1.61 1.09 1.61 1.09.94 1.6 2.46 1.14 3.06.87.09-.68.37-1.14.67-1.4-2.33-.26-4.78-1.16-4.78-5.18 0-1.14.41-2.08 1.08-2.81-.11-.26-.47-1.33.1-2.77 0 0 .88-.28 2.89 1.07a10.1 10.1 0 0 1 5.26 0c2-1.35 2.88-1.07 2.88-1.07.57 1.44.21 2.51.1 2.77.67.73 1.08 1.67 1.08 2.81 0 4.03-2.46 4.92-4.8 5.18.38.32.71.97.71 1.95 0 1.41-.01 2.55-.01 2.9 0 .28.19.61.73.51A10.5 10.5 0 0 0 22.5 12C22.5 6.2 17.8 1.5 12 1.5z"/>
+              </svg>
+              <span data-i18n="heroGithub">View on GitHub</span>
+            </a>
+
+            <a class="hero-sub-link" href="#install" data-i18n="heroAllPlatforms">All platforms &amp; CLI →</a>
+          </div>
+        </div>
+
+        <!-- SIGNATURE CENTERPIECE: Interactive Live Pakt Workbench Playground -->
+        <div class="workbench-stage">
+          <div class="workbench-shell" id="pakt-workbench" role="region" aria-label="Interactive Pakt Workbench Preview">
+            <!-- Top Window Chrome -->
+            <div class="wb-chrome">
+              <div class="wb-chrome-left">
+                <div class="wb-traffic-lights" aria-hidden="true">
+                  <span class="tl tl-close"></span>
+                  <span class="tl tl-min"></span>
+                  <span class="tl tl-max"></span>
+                </div>
+
+                <button type="button" class="wb-source-pill" id="wb-source-toggle" title="Switch capture source">
+                  <span class="wb-source-dot" id="wb-source-dot"></span>
+                  <span class="mono" id="wb-source-name">en0 · Live</span>
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </button>
+
+                <span class="wb-frame-counter mono tabular" id="wb-frame-counter">48,912 frames</span>
+              </div>
+
+              <div class="wb-chrome-center">
+                <div class="wb-segmented" role="tablist" aria-label="Workbench view">
+                  <button type="button" class="wb-seg-btn is-active" role="tab" aria-selected="true" data-wb-tab="topology">
+                    <span data-i18n="wbTabTopology">Topology</span>
+                  </button>
+                  <button type="button" class="wb-seg-btn" role="tab" aria-selected="false" data-wb-tab="packets">
+                    <span data-i18n="wbTabPackets">Packets</span>
+                    <span class="wb-tab-badge mono tabular" id="wb-packets-badge">96</span>
+                  </button>
+                  <button type="button" class="wb-seg-btn" role="tab" aria-selected="false" data-wb-tab="diagnostics">
+                    <span data-i18n="wbTabDiagnostics">Diagnostics</span>
+                    <span class="wb-alert-dot" aria-hidden="true"></span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="wb-chrome-right">
+                <div class="wb-segmented wb-segmented-compact" role="group" aria-label="Traffic metric">
+                  <button type="button" class="wb-seg-btn is-active mono" data-wb-metric="pps" aria-pressed="true">pkt/s</button>
+                  <button type="button" class="wb-seg-btn mono" data-wb-metric="bps" aria-pressed="false">B/s</button>
+                </div>
+
+                <div class="wb-segmented wb-segmented-compact" role="group" aria-label="Vertical scale">
+                  <button type="button" class="wb-seg-btn is-active" data-wb-scale="log" aria-pressed="true" data-i18n="wbScaleLog">Log</button>
+                  <button type="button" class="wb-seg-btn" data-wb-scale="linear" aria-pressed="false" data-i18n="wbScaleLinear">Linear</button>
+                </div>
+
+                <button type="button" class="wb-live-btn is-live" id="wb-live-toggle" aria-pressed="true">
+                  <span class="wb-live-indicator" aria-hidden="true"></span>
+                  <span id="wb-live-label" data-i18n="wbFollowLive">Follow Live</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Protocol Key & Active Filter Strip -->
+            <div class="wb-subbar">
+              <div class="wb-proto-legend" id="wb-proto-legend" role="group" aria-label="Protocol filters">
+                <button type="button" class="wb-proto-key" data-proto="TCP"><span class="proto-dot proto-tcp"></span><span>TCP</span><span class="wb-proto-val mono tabular" data-proto-val="TCP">--</span></button>
+                <button type="button" class="wb-proto-key" data-proto="QUIC"><span class="proto-dot proto-quic"></span><span>QUIC/TLS</span><span class="wb-proto-val mono tabular" data-proto-val="QUIC">--</span></button>
+                <button type="button" class="wb-proto-key" data-proto="UDP"><span class="proto-dot proto-udp"></span><span>UDP</span><span class="wb-proto-val mono tabular" data-proto-val="UDP">--</span></button>
+                <button type="button" class="wb-proto-key" data-proto="DNS"><span class="proto-dot proto-dns"></span><span>DNS</span><span class="wb-proto-val mono tabular" data-proto-val="DNS">--</span></button>
+                <button type="button" class="wb-proto-key" data-proto="ICMP"><span class="proto-dot proto-icmp"></span><span>ICMP</span><span class="wb-proto-val mono tabular" data-proto-val="ICMP">--</span></button>
+                <button type="button" class="wb-proto-key" data-proto="ARP"><span class="proto-dot proto-arp"></span><span>ARP</span><span class="wb-proto-val mono tabular" data-proto-val="ARP">--</span></button>
+              </div>
+
+              <div class="wb-filters" id="wb-filters">
+                <span class="wb-hint" id="wb-hint" data-i18n="wbHint">Click a node to filter · Double-click for packets · Drag timeline to select range</span>
+                <div class="wb-chips" id="wb-chips" aria-live="polite"></div>
+              </div>
+            </div>
+
+            <!-- Synchronized HiDPI Live Waveform Timeline -->
+            <div class="wb-timeline-wrap" id="wb-timeline-wrap">
+              <canvas id="wb-timeline-canvas" aria-label="Synchronized multi-protocol network waveform timeline"></canvas>
+              <div class="wb-timeline-overlay-left">
+                <span class="wb-timeline-caption mono" id="wb-timeline-caption">Total Wire · Log · pkt/s</span>
+              </div>
+              <div class="wb-timeline-overlay-right">
+                <span class="wb-edge-pill is-live mono" id="wb-edge-pill">
+                  <span class="wb-edge-dot"></span>
+                  <span id="wb-edge-pill-text">LIVE</span>
+                </span>
+              </div>
+              <div class="wb-timeline-tooltip" id="wb-timeline-tooltip" hidden></div>
+            </div>
+
+            <!-- Switchable Lower Pane -->
+            <div class="wb-body">
+              <!-- TAB 1: Interactive Bipartite Topology -->
+              <section class="wb-panel is-active" id="wb-panel-topology" role="tabpanel">
+                <div class="wb-topo-grid" id="wb-topo-grid">
+                  <div class="wb-topo-col">
+                    <div class="wb-topo-col-head">
+                      <span data-i18n="wbLocalApps">LOCAL APPS</span>
+                      <span class="mono">5</span>
+                    </div>
+                    <div class="wb-node-list" id="wb-topo-apps"></div>
+                  </div>
+
+                  <div class="wb-topo-bridge" id="wb-topo-bridge">
+                    <div class="wb-topo-col-head wb-topo-bridge-head">
+                      <span data-i18n="wbActiveFlows">BIPARTITE FLOWS</span>
+                    </div>
+                    <div class="wb-svg-stage" id="wb-svg-stage">
+                      <svg id="wb-topo-svg" aria-label="Active network flows between local apps and remote endpoints"></svg>
+                      <div class="wb-edge-badge" id="wb-edge-badge" hidden></div>
+                    </div>
+                  </div>
+
+                  <div class="wb-topo-col">
+                    <div class="wb-topo-col-head">
+                      <span data-i18n="wbRemoteEndpoints">REMOTE ENDPOINTS</span>
+                      <span class="mono">5</span>
+                    </div>
+                    <div class="wb-node-list" id="wb-topo-endpoints"></div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- TAB 2: Packet List + Byte-Level Hex & Protocol Tree Inspector -->
+              <section class="wb-panel" id="wb-panel-packets" role="tabpanel" hidden>
+                <div class="wb-packets-toolbar">
+                  <div class="wb-search-wrap">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="11" cy="11" r="8"></circle>
+                      <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                    </svg>
+                    <input type="search" id="wb-packet-search" class="wb-search-input" placeholder="Filter by protocol, IP, port, or L7 summary..." autocomplete="off" spellcheck="false">
+                  </div>
+                  <div class="wb-packets-meta mono tabular" id="wb-packets-meta">Showing 96 of 96 frames</div>
+                </div>
+
+                <div class="wb-packets-split">
+                  <div class="wb-packet-table-wrap">
+                    <table class="wb-packet-table">
+                      <thead>
+                        <tr>
+                          <th class="col-num">#</th>
+                          <th class="col-time" data-i18n="wbColTime">Time</th>
+                          <th class="col-proto" data-i18n="wbColProto">Proto</th>
+                          <th class="col-flow" data-i18n="wbColFlow">Source → Destination</th>
+                          <th class="col-len" data-i18n="wbColLen">Len</th>
+                          <th class="col-summary" data-i18n="wbColSummary">Decoded Summary</th>
+                        </tr>
+                      </thead>
+                      <tbody id="wb-packet-tbody"></tbody>
+                    </table>
+                  </div>
+
+                  <div class="wb-inspector" id="wb-inspector">
+                    <div class="wb-inspector-pane wb-tree-pane">
+                      <div class="wb-inspector-head">
+                        <span data-i18n="wbInspectorTree">PROTOCOL TREE</span>
+                        <span class="mono" id="wb-inspector-frame-tag">Frame #1042</span>
+                      </div>
+                      <div class="wb-tree-list" id="wb-tree-list"></div>
+                    </div>
+
+                    <div class="wb-inspector-pane wb-hex-pane">
+                      <div class="wb-inspector-head">
+                        <span data-i18n="wbInspectorHex">HEX &amp; ASCII BYTES</span>
+                        <span class="mono wb-byte-slice-label" id="wb-byte-slice-label">Hover a field to highlight bytes</span>
+                      </div>
+                      <div class="wb-hex-grid mono tabular" id="wb-hex-grid"></div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              <!-- TAB 3: Causal Health Diagnostics -->
+              <section class="wb-panel" id="wb-panel-diagnostics" role="tabpanel" hidden>
+                <div class="wb-diag-kpis" id="wb-diag-kpis">
+                  <div class="wb-kpi-card" data-tone="alert">
+                    <div class="wb-kpi-label" data-i18n="diagTcpLabel">TCP Anomalies</div>
+                    <div class="wb-kpi-value mono tabular" id="diag-tcp-val">7</div>
+                    <div class="wb-kpi-sub" id="diag-tcp-sub" data-i18n="diagTcpSub">4 out-of-order · 3 fast retransmit</div>
+                  </div>
+                  <div class="wb-kpi-card" data-tone="warn">
+                    <div class="wb-kpi-label" data-i18n="diagDnsLabel">DNS Latency (p95)</div>
+                    <div class="wb-kpi-value mono tabular" id="diag-dns-val">38.4 ms</div>
+                    <div class="wb-kpi-sub" id="diag-dns-sub" data-i18n="diagDnsSub">Median 11.2 ms · 1 NXDOMAIN</div>
+                  </div>
+                  <div class="wb-kpi-card" data-tone="neutral">
+                    <div class="wb-kpi-label" data-i18n="diagIcmpLabel">ICMP Errors</div>
+                    <div class="wb-kpi-value mono tabular" id="diag-icmp-val">1</div>
+                    <div class="wb-kpi-sub" id="diag-icmp-sub" data-i18n="diagIcmpSub">Port unreachable (Type 3 Code 3)</div>
+                  </div>
+                  <div class="wb-kpi-card" data-tone="ok">
+                    <div class="wb-kpi-label" data-i18n="diagDropLabel">Kernel Drops</div>
+                    <div class="wb-kpi-value mono tabular" id="diag-drop-val">0</div>
+                    <div class="wb-kpi-sub" id="diag-drop-sub" data-i18n="diagDropSub">0.00% ring loss · PKTAP healthy</div>
+                  </div>
+                </div>
+
+                <div class="wb-diag-feed">
+                  <div class="wb-diag-feed-head">
+                    <span data-i18n="diagTopFlows">CAUSAL FINDINGS &amp; ANOMALOUS FLOWS</span>
+                    <span class="mono" data-i18n="diagClickInspect">Click Inspect to filter packets</span>
+                  </div>
+                  <div class="wb-diag-list" id="wb-diag-list"></div>
+                </div>
+              </section>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Verified Engineering Strip -->
+    <section class="metrics-strip" aria-label="Engineering benchmarks">
+      <div class="container">
+        <div class="metrics-grid">
+          <div class="metric-item">
+            <div class="metric-num mono tabular">1,489+</div>
+            <div class="metric-label" data-i18n="metricTests">Automated Tests</div>
+            <div class="metric-desc" data-i18n="metricTestsDesc">Unit, property, integration &amp; desktop journey suites</div>
+          </div>
+          <div class="metric-item">
+            <div class="metric-num mono tabular">0</div>
+            <div class="metric-label" data-i18n="metricWarnings">Warnings Across 3 OSes</div>
+            <div class="metric-desc" data-i18n="metricWarningsDesc">Clean builds across macOS, Windows &amp; Linux targets</div>
+          </div>
+          <div class="metric-item">
+            <div class="metric-num mono tabular">2M+</div>
+            <div class="metric-label" data-i18n="metricFrames">Frames in Bounded RAM</div>
+            <div class="metric-desc" data-i18n="metricFramesDesc">SQLite WAL paged history with O(1) viewport slicing</div>
+          </div>
+          <div class="metric-item">
+            <div class="metric-num mono tabular">0</div>
+            <div class="metric-label" data-i18n="metricDrivers">Third-Party Kernel Drivers</div>
+            <div class="metric-desc" data-i18n="metricDriversDesc">Pure native PKTAP, PktMon &amp; AF_PACKET TPACKET_V3</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6-Card Bento Feature Grid -->
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow mono" data-i18n="featuresEyebrow">ENGINEERED FOR CLARITY</span>
+          <h2 class="section-title" data-i18n="featuresTitle">Everything a modern packet workbench should feel like.</h2>
+          <p class="section-lead" data-i18n="featuresLead">Built from scratch in Rust to eliminate freezing tables, multi-gigabyte RAM spikes, and fragile kernel driver installers.</p>
+        </div>
+
+        <div class="bento-grid">
+          <!-- Card 1: Synchronized Log Timeline (span 4) -->
+          <article class="bento-card bento-span-4">
+            <div class="bento-content">
+              <div class="bento-tag mono" data-i18n="bento1Tag">TIMELINE</div>
+              <h3 class="bento-title" data-i18n="bento1Title">Synchronized Log Timeline &amp; Multi-Track Comparison</h3>
+              <p class="bento-desc" data-i18n="bento1Desc">See 1-packet DNS queries alongside 100 MB/s QUIC bursts on a smooth logarithmic curve. Brush any time range to lock topology, diagnostics, and packet rows simultaneously, or veil total traffic behind any selected app.</p>
+            </div>
+            <div class="bento-visual bento-visual-wave" aria-hidden="true">
+              <svg viewBox="0 0 420 116" fill="none">
+                <line x1="0" y1="28" x2="420" y2="28" stroke="currentColor" stroke-opacity="0.08"/>
+                <line x1="0" y1="60" x2="420" y2="60" stroke="currentColor" stroke-opacity="0.08"/>
+                <line x1="0" y1="92" x2="420" y2="92" stroke="currentColor" stroke-opacity="0.08"/>
+                <rect x="218" y="8" width="94" height="100" rx="4" fill="var(--proto-tcp)" fill-opacity="0.11"/>
+                <line x1="218" y1="8" x2="218" y2="108" stroke="var(--proto-tcp)" stroke-opacity="0.6" stroke-width="1.2"/>
+                <line x1="312" y1="8" x2="312" y2="108" stroke="var(--proto-tcp)" stroke-opacity="0.6" stroke-width="1.2"/>
+                <path d="M0 84 C42 78, 68 42, 114 48 C156 54, 182 22, 226 30 C268 38, 294 20, 336 32 C372 42, 396 28, 420 34 L420 112 L0 112 Z" fill="var(--proto-tcp)" fill-opacity="0.18"/>
+                <path d="M0 84 C42 78, 68 42, 114 48 C156 54, 182 22, 226 30 C268 38, 294 20, 336 32 C372 42, 396 28, 420 34" stroke="var(--proto-tcp)" stroke-width="2.2" stroke-linecap="round"/>
+                <path d="M0 96 C54 90, 96 68, 150 72 C202 76, 238 46, 290 54 C338 62, 378 48, 420 52" stroke="var(--proto-quic)" stroke-width="2" stroke-linecap="round"/>
+                <path d="M0 104 L106 104 L118 76 L130 104 L254 104 L264 68 L274 104 L358 104 L368 82 L378 104 L420 104" stroke="var(--proto-dns)" stroke-width="1.7" stroke-linejoin="round"/>
+              </svg>
+            </div>
+          </article>
+
+          <!-- Card 2: Interactive Bipartite Topology (span 2) -->
+          <article class="bento-card bento-span-2">
+            <div class="bento-content">
+              <div class="bento-tag mono" data-i18n="bento2Tag">TOPOLOGY</div>
+              <h3 class="bento-title" data-i18n="bento2Title">Interactive Bipartite Topology</h3>
+              <p class="bento-desc" data-i18n="bento2Desc">Pivot instantaneously across App, IP, and Port views. Hover to isolate connected threads, click to filter, or double-click to dive straight into decoded frames.</p>
+            </div>
+            <div class="bento-visual bento-visual-topo" aria-hidden="true">
+              <svg viewBox="0 0 220 112" fill="none">
+                <path d="M62 24 C108 24, 112 24, 158 24" stroke="var(--proto-tcp)" stroke-width="2.6" stroke-opacity="0.85"/>
+                <path d="M62 56 C108 56, 112 24, 158 24" stroke="var(--proto-quic)" stroke-width="2" stroke-opacity="0.7"/>
+                <path d="M62 56 C108 56, 112 88, 158 88" stroke="var(--proto-dns)" stroke-width="1.6" stroke-opacity="0.75"/>
+                <path d="M62 88 C108 88, 112 56, 158 56" stroke="var(--proto-udp)" stroke-width="2" stroke-opacity="0.75"/>
+                <rect x="6" y="12" width="56" height="24" rx="6" fill="var(--bg-surface)" stroke="var(--hairline-strong)"/>
+                <rect x="6" y="44" width="56" height="24" rx="6" fill="var(--bg-surface)" stroke="var(--hairline-strong)"/>
+                <rect x="6" y="76" width="56" height="24" rx="6" fill="var(--bg-surface)" stroke="var(--hairline-strong)"/>
+                <rect x="158" y="12" width="56" height="24" rx="6" fill="var(--bg-surface)" stroke="var(--hairline-strong)"/>
+                <rect x="158" y="44" width="56" height="24" rx="6" fill="var(--bg-surface)" stroke="var(--hairline-strong)"/>
+                <rect x="158" y="76" width="56" height="24" rx="6" fill="var(--bg-surface)" stroke="var(--hairline-strong)"/>
+                <circle cx="18" cy="24" r="3.5" fill="var(--proto-tcp)"/>
+                <circle cx="18" cy="56" r="3.5" fill="var(--proto-quic)"/>
+                <circle cx="18" cy="88" r="3.5" fill="var(--proto-udp)"/>
+                <circle cx="202" cy="24" r="3.5" fill="var(--proto-tcp)"/>
+                <circle cx="202" cy="56" r="3.5" fill="var(--proto-udp)"/>
+                <circle cx="202" cy="88" r="3.5" fill="var(--proto-dns)"/>
+              </svg>
+            </div>
+          </article>
+
+          <!-- Card 3: Bounded-Memory SQLite Paged History (span 2) -->
+          <article class="bento-card bento-span-2">
+            <div class="bento-content">
+              <div class="bento-tag mono" data-i18n="bento3Tag">STORAGE ENGINE</div>
+              <h3 class="bento-title" data-i18n="bento3Title">Bounded-Memory SQLite Paged History</h3>
+              <p class="bento-desc" data-i18n="bento3Desc">Leave captures running for hours without ballooning memory. Indexed SQLite WAL pages stream only the active viewport slice to the UI while preserving full PCAPNG provenance.</p>
+            </div>
+            <div class="bento-pipeline mono">
+              <span>Ring Buffer</span>
+              <span class="pipe-arrow">→</span>
+              <span>SQLite WAL</span>
+              <span class="pipe-arrow">→</span>
+              <span class="pipe-accent">O(1) Viewport</span>
+            </div>
+          </article>
+
+          <!-- Card 4: Zero-Driver Native Capture (span 4) -->
+          <article class="bento-card bento-span-4">
+            <div class="bento-content">
+              <div class="bento-tag mono" data-i18n="bento4Tag">NATIVE CAPTURE</div>
+              <h3 class="bento-title" data-i18n="bento4Title">Zero-Driver Capture &amp; Resident Background Mode</h3>
+              <p class="bento-desc" data-i18n="bento4Desc">No Npcap installers, no unsigned kernel extensions. Pakt speaks directly to each OS kernel's first-party capture path and stays reachable from your native menu bar or system tray.</p>
+            </div>
+            <div class="os-pill-grid">
+              <div class="os-pill-row">
+                <span class="os-pill-name">macOS</span>
+                <span class="os-pill-detail mono">PKTAP / BPF · App PID Attribution · Menu Bar Resident</span>
+              </div>
+              <div class="os-pill-row">
+                <span class="os-pill-name">Windows</span>
+                <span class="os-pill-detail mono">PktMon L2 + SIO_RCVALL · Portable ZIP · Win32 Tray</span>
+              </div>
+              <div class="os-pill-row">
+                <span class="os-pill-name">Linux</span>
+                <span class="os-pill-detail mono">AF_PACKET TPACKET_V3 · Non-root Capabilities</span>
+              </div>
+            </div>
+          </article>
+
+          <!-- Card 5: Deep L2-L7 Dissection (span 3) -->
+          <article class="bento-card bento-span-3">
+            <div class="bento-content">
+              <div class="bento-tag mono" data-i18n="bento5Tag">DISSECTION</div>
+              <h3 class="bento-title" data-i18n="bento5Title">Deep L2–L7 Dissection &amp; Byte Correlation</h3>
+              <p class="bento-desc" data-i18n="bento5Desc">Zero-allocation protocol parsing across Ethernet, VLAN, ARP, IPv4/IPv6, ICMP, TCP, UDP, DNS, TLS SNI/ALPN, QUIC, HTTP, and SSH — with instant protocol-tree to hex-byte cross-highlighting.</p>
+            </div>
+            <div class="proto-chip-row mono">
+              <span class="proto-tag proto-tag-tcp">TCP / TLS 1.3</span>
+              <span class="proto-tag proto-tag-quic">QUIC 1-RTT</span>
+              <span class="proto-tag proto-tag-udp">UDP / mDNS</span>
+              <span class="proto-tag proto-tag-dns">DNS / Do53</span>
+              <span class="proto-tag proto-tag-icmp">ICMPv4 / v6</span>
+              <span class="proto-tag proto-tag-arp">ARP / L2</span>
+            </div>
+          </article>
+
+          <!-- Card 6: Remote SSH Agent & Fast CLI (span 3) -->
+          <article class="bento-card bento-span-3">
+            <div class="bento-content">
+              <div class="bento-tag mono" data-i18n="bento6Tag">HEADLESS &amp; CLI</div>
+              <h3 class="bento-title" data-i18n="bento6Title">Remote SSH Agent &amp; Fast O(1)-RAM CLI</h3>
+              <p class="bento-desc" data-i18n="bento6Desc">Attach your desktop workbench directly to remote Linux servers over SSH stdio with zero open ports, or script automated capture slicing and analysis via the standalone Rust CLI.</p>
+            </div>
+            <div class="bento-mini-code mono">
+              <div><span class="code-prompt">$</span> protocol-analyzer-cli analyze trace.pcapng</div>
+              <div class="code-out">frames=2,048,190  tcp=61.4%  quic=28.9%  drops=0  ram=14MB</div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Cross-Platform Matrix & Install Section -->
+    <section class="section section-tinted" id="platforms">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow mono" data-i18n="platformsEyebrow">CROSS-PLATFORM NATIVE</span>
+          <h2 class="section-title" data-i18n="platformsTitle">First-class on macOS, Windows, Linux &amp; remote hosts.</h2>
+          <p class="section-lead" data-i18n="platformsLead">One cohesive Rust codebase compiled natively for Apple Silicon, x86_64 Windows, and modern Linux distributions.</p>
+        </div>
+
+        <!-- Crisp Cross-Platform Capability Matrix -->
+        <div class="matrix-wrap">
+          <table class="matrix-table">
+            <thead>
+              <tr>
+                <th data-i18n="matPlatform">Platform</th>
+                <th data-i18n="matBackend">Capture Backend</th>
+                <th data-i18n="matAttribution">Process Attribution</th>
+                <th data-i18n="matResident">Background UI</th>
+                <th data-i18n="matDriver">3rd-Party Driver</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>macOS</strong> <span class="mono muted-tag">arm64 / x64</span></td>
+                <td class="mono">PKTAP / BPF</td>
+                <td data-i18n="matMacAttr">Per-packet PID &amp; process name</td>
+                <td data-i18n="matMacResident">Native Menu Bar popover</td>
+                <td><span class="badge-ok" data-i18n="matNone">None</span></td>
+              </tr>
+              <tr>
+                <td><strong>Windows</strong> <span class="mono muted-tag">x64 portable</span></td>
+                <td class="mono">PktMon L2 + SIO_RCVALL</td>
+                <td data-i18n="matWinAttr">Socket &amp; flow correlation</td>
+                <td data-i18n="matWinResident">Native Win32 System Tray</td>
+                <td><span class="badge-ok" data-i18n="matNone">None (No Npcap)</span></td>
+              </tr>
+              <tr>
+                <td><strong>Linux</strong> <span class="mono muted-tag">x64 / arm64</span></td>
+                <td class="mono">AF_PACKET TPACKET_V3</td>
+                <td data-i18n="matLinuxAttr">Socket &amp; remote host view</td>
+                <td data-i18n="matLinuxResident">Desktop &amp; SSH Agent daemon</td>
+                <td><span class="badge-ok" data-i18n="matNone">None</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Interactive Install & Run Section -->
+        <div class="install-shell" id="install">
+          <div class="install-tabs" role="tablist" aria-label="Installation platform">
+            <button type="button" class="install-tab is-active" role="tab" aria-selected="true" data-os-tab="macos">macOS</button>
+            <button type="button" class="install-tab" role="tab" aria-selected="false" data-os-tab="windows">Windows</button>
+            <button type="button" class="install-tab" role="tab" aria-selected="false" data-os-tab="linux">Linux</button>
+            <button type="button" class="install-tab" role="tab" aria-selected="false" data-os-tab="ssh" data-i18n="tabSsh">Remote SSH Agent</button>
+            <button type="button" class="install-tab" role="tab" aria-selected="false" data-os-tab="source" data-i18n="tabSource">Build from Source</button>
+          </div>
+
+          <!-- macOS Panel -->
+          <div class="install-panel is-active" data-os-panel="macos" role="tabpanel">
+            <div class="install-top">
+              <div>
+                <h3 data-i18n="instMacTitle">macOS Desktop Bundle (Apple Silicon &amp; Intel)</h3>
+                <p data-i18n="instMacDesc">Download the latest release bundle or build locally with Metal GPU acceleration. Supports native PKTAP live capture with per-app attribution and a macOS Menu Bar monitor.</p>
+              </div>
+              <a class="btn btn-primary btn-sm" href="https://github.com/Vvynot/pakt/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="instDownloadRelease">Download Latest Release →</a>
+            </div>
+            <div class="code-card">
+              <div class="code-card-head">
+                <span class="mono" data-i18n="instMacCodeLabel">Build &amp; run locally with Metal renderer</span>
+                <button type="button" class="copy-btn" data-copy-target="code-macos">
+                  <span data-i18n="copyLabel">Copy</span>
+                </button>
+              </div>
+              <pre><code id="code-macos">git clone https://github.com/Vvynot/pakt.git
+cd pakt
+cargo run --release -p protocol-analyzer-desktop --features metal-renderer</code></pre>
+            </div>
+            <div class="perm-note">
+              <strong data-i18n="permHeading">Capture Permissions:</strong>
+              <span data-i18n="permMac">Live PKTAP / BPF capture requires privileged access to <code>/dev/bpf*</code> (or opening offline <code>.pcap</code> / <code>.pcapng</code> files with zero elevated permissions).</span>
+              <a href="https://github.com/Vvynot/pakt/blob/main/docs/capture-permissions.md" target="_blank" rel="noopener noreferrer" data-i18n="permReadMore">Read permissions guide →</a>
+            </div>
+          </div>
+
+          <!-- Windows Panel -->
+          <div class="install-panel" data-os-panel="windows" role="tabpanel" hidden>
+            <div class="install-top">
+              <div>
+                <h3 data-i18n="instWinTitle">Windows x64 Portable Package</h3>
+                <p data-i18n="instWinDesc">Zero-dependency portable archive with bundled SQLite and native Win32 System Tray. Uses Windows built-in PktMon L2 capture with automatic SIO_RCVALL fallback — no Npcap or WinPcap required.</p>
+              </div>
+              <a class="btn btn-primary btn-sm" href="https://github.com/Vvynot/pakt/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="instDownloadRelease">Download Latest Release →</a>
+            </div>
+            <div class="code-card">
+              <div class="code-card-head">
+                <span class="mono" data-i18n="instWinCodeLabel">PowerShell — inspect interfaces or launch desktop</span>
+                <button type="button" class="copy-btn" data-copy-target="code-windows">
+                  <span data-i18n="copyLabel">Copy</span>
+                </button>
+              </div>
+              <pre><code id="code-windows"># List PktMon L2 &amp; SIO_RCVALL interfaces
+.\protocol-analyzer-cli.exe interfaces
+
+# Launch the portable desktop workbench
+.\protocol-analyzer-desktop.exe</code></pre>
+            </div>
+            <div class="perm-note">
+              <strong data-i18n="permHeading">Capture Permissions:</strong>
+              <span data-i18n="permWin">Run elevated (Administrator) when starting live PktMon L2 or raw socket capture. Offline PCAP / PCAPNG inspection runs as a standard user.</span>
+              <a href="https://github.com/Vvynot/pakt/blob/main/docs/capture-permissions.md" target="_blank" rel="noopener noreferrer" data-i18n="permReadMore">Read permissions guide →</a>
+            </div>
+          </div>
+
+          <!-- Linux Panel -->
+          <div class="install-panel" data-os-panel="linux" role="tabpanel" hidden>
+            <div class="install-top">
+              <div>
+                <h3 data-i18n="instLinuxTitle">Linux Native AF_PACKET TPACKET_V3</h3>
+                <p data-i18n="instLinuxDesc">High-throughput kernel ring-buffer capture with hardware/kernel nanosecond timestamps and zero root GUI execution via scoped Linux file capabilities.</p>
+              </div>
+              <a class="btn btn-primary btn-sm" href="https://github.com/Vvynot/pakt/releases/latest" target="_blank" rel="noopener noreferrer" data-i18n="instDownloadRelease">Download Latest Release →</a>
+            </div>
+            <div class="code-card">
+              <div class="code-card-head">
+                <span class="mono" data-i18n="instLinuxCodeLabel">Grant least-privilege capture capabilities &amp; capture</span>
+                <button type="button" class="copy-btn" data-copy-target="code-linux">
+                  <span data-i18n="copyLabel">Copy</span>
+                </button>
+              </div>
+              <pre><code id="code-linux">sudo setcap cap_net_raw,cap_net_admin=eip ./target/release/protocol-analyzer-cli
+./target/release/protocol-analyzer-cli interfaces
+./target/release/protocol-analyzer-cli capture eth0 30 capture.pcap</code></pre>
+            </div>
+            <div class="perm-note">
+              <strong data-i18n="permHeading">Capture Permissions:</strong>
+              <span data-i18n="permLinux">Grant <code>cap_net_raw,cap_net_admin=eip</code> to the capture binary or agent so the desktop workbench never runs as root.</span>
+              <a href="https://github.com/Vvynot/pakt/blob/main/docs/capture-permissions.md" target="_blank" rel="noopener noreferrer" data-i18n="permReadMore">Read permissions guide →</a>
+            </div>
+          </div>
+
+          <!-- Remote SSH Agent Panel -->
+          <div class="install-panel" data-os-panel="ssh" role="tabpanel" hidden>
+            <div class="install-top">
+              <div>
+                <h3 data-i18n="instSshTitle">Remote Linux Capture Over SSH Stdio</h3>
+                <p data-i18n="instSshDesc">Deploy the lightweight <code>protocol-analyzer-agent</code> binary to a remote Linux host. Pakt tunnels framed telemetry and on-demand SQLite pages over standard SSH — zero open daemon ports or firewall rules.</p>
+              </div>
+              <a class="btn btn-secondary btn-sm" href="https://github.com/Vvynot/pakt/blob/main/docs/remote-agent.md" target="_blank" rel="noopener noreferrer" data-i18n="instSshDocs">Remote Agent Guide →</a>
+            </div>
+            <div class="code-card">
+              <div class="code-card-head">
+                <span class="mono" data-i18n="instSshCodeLabel">Build &amp; prepare the remote agent binary</span>
+                <button type="button" class="copy-btn" data-copy-target="code-ssh">
+                  <span data-i18n="copyLabel">Copy</span>
+                </button>
+              </div>
+              <pre><code id="code-ssh"># On the remote Linux host (or cross-compile &amp; scp)
+cargo build --release -p protocol-analyzer-agent
+sudo setcap cap_net_raw,cap_net_admin=eip target/release/protocol-analyzer-agent
+
+# Then connect from Pakt Desktop → Source → Remote SSH Host</code></pre>
+            </div>
+            <div class="perm-note">
+              <strong data-i18n="permHeading">Security Model:</strong>
+              <span data-i18n="permSsh">Authenticates exclusively via your existing SSH keys and OpenSSH config; the agent speaks JSON-framed RPC on stdin/stdout and binds no network sockets.</span>
+            </div>
+          </div>
+
+          <!-- Build from Source Panel -->
+          <div class="install-panel" data-os-panel="source" role="tabpanel" hidden>
+            <div class="install-top">
+              <div>
+                <h3 data-i18n="instSourceTitle">Build &amp; Verify the Entire Rust Workspace</h3>
+                <p data-i18n="instSourceDesc">Requires Rust 1.80+ stable toolchain. Compiles all 5 crates (<code>core</code>, <code>paged-history</code>, <code>agent</code>, <code>cli</code>, <code>desktop</code>) and runs the full test suite.</p>
+              </div>
+              <a class="btn btn-secondary btn-sm" href="https://github.com/Vvynot/pakt" target="_blank" rel="noopener noreferrer" data-i18n="heroGithub">View on GitHub</a>
+            </div>
+            <div class="code-card">
+              <div class="code-card-head">
+                <span class="mono" data-i18n="instSourceCodeLabel">Clone, test, and build release binaries</span>
+                <button type="button" class="copy-btn" data-copy-target="code-source">
+                  <span data-i18n="copyLabel">Copy</span>
+                </button>
+              </div>
+              <pre><code id="code-source">git clone https://github.com/Vvynot/pakt.git
+cd pakt
+cargo test --workspace
+cargo build --release --workspace</code></pre>
+            </div>
+            <div class="perm-note">
+              <strong data-i18n="permHeading">Dual Licensed:</strong>
+              <span data-i18n="permSource">Available under both MIT and Apache-2.0 licenses. Zero proprietary blobs or cloud telemetry.</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture Blueprint Section -->
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <span class="eyebrow mono" data-i18n="archEyebrow">ARCHITECTURE BLUEPRINT</span>
+          <h2 class="section-title" data-i18n="archTitle">Five focused Rust crates. Zero wasted copies.</h2>
+          <p class="section-lead" data-i18n="archLead">Strict separation between kernel capture, bounded SQLite paging, remote SSH transport, and the 120 fps GPU-accelerated workbench.</p>
+        </div>
+
+        <div class="arch-diagram-card">
+          <svg class="arch-svg" viewBox="0 0 1040 360" fill="none" role="img" aria-label="Pakt 5-crate Rust architecture diagram from native OS capture backends through SQLite paged history to the 120 fps Workbench UI and CLI">
+            <defs>
+              <marker id="arrowHead" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--arch-line)"/>
+              </marker>
+              <marker id="arrowHeadBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--proto-tcp)"/>
+              </marker>
+            </defs>
+
+            <!-- Column Headers -->
+            <text x="148" y="26" text-anchor="middle" class="arch-col-label">1 · NATIVE CAPTURE &amp; INPUT</text>
+            <text x="488" y="26" text-anchor="middle" class="arch-col-label">2 · CORE, STORAGE &amp; REMOTE</text>
+            <text x="862" y="26" text-anchor="middle" class="arch-col-label">3 · INTERFACES</text>
+
+            <!-- Column 1: OS Capture Backends -->
+            <g transform="translate(26, 48)">
+              <rect width="244" height="62" rx="12" class="arch-box"/>
+              <circle cx="22" cy="31" r="5" fill="var(--proto-tcp)"/>
+              <text x="38" y="27" class="arch-node-title">macOS PKTAP / BPF</text>
+              <text x="38" y="45" class="arch-node-sub">Per-packet PID &amp; app metadata</text>
+            </g>
+
+            <g transform="translate(26, 124)">
+              <rect width="244" height="62" rx="12" class="arch-box"/>
+              <circle cx="22" cy="31" r="5" fill="var(--proto-quic)"/>
+              <text x="38" y="27" class="arch-node-title">Windows PktMon / Raw</text>
+              <text x="38" y="45" class="arch-node-sub">Zero-driver L2 + SIO_RCVALL</text>
+            </g>
+
+            <g transform="translate(26, 200)">
+              <rect width="244" height="62" rx="12" class="arch-box"/>
+              <circle cx="22" cy="31" r="5" fill="var(--proto-udp)"/>
+              <text x="38" y="27" class="arch-node-title">Linux AF_PACKET</text>
+              <text x="38" y="45" class="arch-node-sub">TPACKET_V3 kernel ring buffer</text>
+            </g>
+
+            <g transform="translate(26, 276)">
+              <rect width="244" height="62" rx="12" class="arch-box"/>
+              <circle cx="22" cy="31" r="5" fill="var(--proto-arp)"/>
+              <text x="38" y="27" class="arch-node-title">PCAP / PCAPNG Files</text>
+              <text x="38" y="45" class="arch-node-sub">Lossless offline review &amp; export</text>
+            </g>
+
+            <!-- Connectors Col 1 -> Col 2 -->
+            <path d="M270 79 C308 79, 304 102, 344 102" class="arch-connector" marker-end="url(#arrowHead)"/>
+            <path d="M270 155 C304 155, 308 118, 344 118" class="arch-connector" marker-end="url(#arrowHead)"/>
+            <path d="M270 231 C308 231, 304 134, 344 134" class="arch-connector" marker-end="url(#arrowHead)"/>
+            <path d="M270 307 C312 307, 308 214, 344 214" class="arch-connector" marker-end="url(#arrowHead)"/>
+            <path d="M270 238 C306 238, 306 300, 344 300" class="arch-connector arch-connector-dashed" marker-end="url(#arrowHead)"/>
+
+            <!-- Column 2: Core + Paged History + Agent -->
+            <g transform="translate(348, 56)">
+              <rect width="280" height="96" rx="14" class="arch-box arch-box-accent"/>
+              <text x="18" y="26" class="arch-crate-badge">crates/core</text>
+              <text x="18" y="50" class="arch-node-title">L2–L7 Dissector &amp; Backends</text>
+              <text x="18" y="70" class="arch-node-sub">Ethernet · IP · TCP/UDP · TLS/QUIC/DNS</text>
+              <text x="18" y="85" class="arch-node-sub">Capture provenance &amp; stream summaries</text>
+            </g>
+
+            <g transform="translate(348, 172)">
+              <rect width="280" height="82" rx="14" class="arch-box arch-box-primary"/>
+              <text x="18" y="25" class="arch-crate-badge arch-crate-badge-blue">crates/paged-history</text>
+              <text x="18" y="48" class="arch-node-title">SQLite WAL Paged History</text>
+              <text x="18" y="67" class="arch-node-sub">Bounded RAM · Time-bucket &amp; filter index</text>
+            </g>
+
+            <g transform="translate(348, 272)">
+              <rect width="280" height="66" rx="14" class="arch-box"/>
+              <text x="18" y="23" class="arch-crate-badge">crates/agent</text>
+              <text x="18" y="45" class="arch-node-title">Remote SSH Stdio Agent</text>
+              <text x="18" y="59" class="arch-node-sub">Framed RPC over SSH · Zero open ports</text>
+            </g>
+
+            <!-- Internal Core -> Paged History vertical flow -->
+            <path d="M488 152 L488 168" class="arch-connector-blue" marker-end="url(#arrowHeadBlue)"/>
+            <path d="M488 272 L488 258" class="arch-connector" marker-end="url(#arrowHead)"/>
+
+            <!-- Connectors Col 2 -> Col 3 -->
+            <path d="M628 206 C666 206, 668 132, 706 132" class="arch-connector-blue" marker-end="url(#arrowHeadBlue)"/>
+            <path d="M628 305 C676 305, 668 156, 706 156" class="arch-connector arch-connector-dashed" marker-end="url(#arrowHead)"/>
+            <path d="M628 110 C676 110, 668 274, 706 274" class="arch-connector" marker-end="url(#arrowHead)"/>
+
+            <!-- Column 3: Desktop & CLI -->
+            <g transform="translate(710, 64)">
+              <rect width="304" height="148" rx="16" class="arch-box arch-box-hero"/>
+              <text x="20" y="28" class="arch-crate-badge arch-crate-badge-blue">crates/desktop</text>
+              <text x="20" y="54" class="arch-node-title">120 fps Workbench UI</text>
+              <text x="20" y="75" class="arch-node-sub">egui / wgpu (Metal · DX12 · Vulkan)</text>
+              <line x1="20" y1="90" x2="284" y2="90" stroke="var(--hairline)" stroke-width="1"/>
+              <text x="20" y="110" class="arch-node-sub">• Synchronized Log/Linear Timeline</text>
+              <text x="20" y="126" class="arch-node-sub">• Bipartite Topology &amp; Byte Inspector</text>
+              <text x="20" y="142" class="arch-node-sub">• Native Menu Bar / Win32 Tray Resident</text>
+            </g>
+
+            <g transform="translate(710, 234)">
+              <rect width="304" height="96" rx="16" class="arch-box"/>
+              <text x="20" y="28" class="arch-crate-badge">crates/cli</text>
+              <text x="20" y="52" class="arch-node-title">Streaming O(1)-RAM CLI</text>
+              <text x="20" y="72" class="arch-node-sub">analyze · inspect · query · capture</text>
+              <text x="20" y="87" class="arch-node-sub">export-range &amp; lossless export-original</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="crate-strip">
+          <a class="crate-card" href="https://github.com/Vvynot/pakt/tree/main/crates/core" target="_blank" rel="noopener noreferrer">
+            <span class="crate-name mono">crates/core</span>
+            <span class="crate-desc" data-i18n="crateCore">Capture backends &amp; L2–L7 parser</span>
+          </a>
+          <a class="crate-card" href="https://github.com/Vvynot/pakt/tree/main/crates/paged-history" target="_blank" rel="noopener noreferrer">
+            <span class="crate-name mono">crates/paged-history</span>
+            <span class="crate-desc" data-i18n="cratePaged">SQLite WAL paged index engine</span>
+          </a>
+          <a class="crate-card" href="https://github.com/Vvynot/pakt/tree/main/crates/desktop" target="_blank" rel="noopener noreferrer">
+            <span class="crate-name mono">crates/desktop</span>
+            <span class="crate-desc" data-i18n="crateDesktop">120 fps workbench &amp; native tray</span>
+          </a>
+          <a class="crate-card" href="https://github.com/Vvynot/pakt/tree/main/crates/cli" target="_blank" rel="noopener noreferrer">
+            <span class="crate-name mono">crates/cli</span>
+            <span class="crate-desc" data-i18n="crateCli">Streaming O(1)-RAM analysis CLI</span>
+          </a>
+          <a class="crate-card" href="https://github.com/Vvynot/pakt/tree/main/crates/agent" target="_blank" rel="noopener noreferrer">
+            <span class="crate-name mono">crates/agent</span>
+            <span class="crate-desc" data-i18n="crateAgent">Headless remote SSH capture agent</span>
+          </a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Minimalist Footer -->
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <a class="brand" href="#top">
+          <img class="brand-icon" src="assets/pakt-icon.png" alt="" width="24" height="24">
+          <span class="brand-name">Pakt</span>
+        </a>
+        <p class="footer-meta">
+          <span data-i18n="footerTagline">Fast, native packet, timeline &amp; topology workbench in Rust.</span>
+          <span class="footer-sep">·</span>
+          <span class="mono" data-i18n="footerLicense">Dual-licensed MIT / Apache-2.0</span>
+        </p>
+      </div>
+
+      <nav class="footer-links" aria-label="Footer">
+        <a href="https://github.com/Vvynot/pakt" target="_blank" rel="noopener noreferrer" data-i18n="footerRepo">GitHub Repo</a>
+        <a href="https://github.com/Vvynot/pakt/releases" target="_blank" rel="noopener noreferrer" data-i18n="footerReleases">Releases</a>
+        <a href="https://github.com/Vvynot/pakt/blob/main/docs/architecture.md" target="_blank" rel="noopener noreferrer" data-i18n="footerArch">Architecture</a>
+        <a href="https://github.com/Vvynot/pakt/blob/main/docs/modular-fork-guide.md" target="_blank" rel="noopener noreferrer" data-i18n="footerFork">Modular Fork Guide</a>
+        <a href="https://github.com/Vvynot/pakt/blob/main/docs/capture-permissions.md" target="_blank" rel="noopener noreferrer" data-i18n="footerPerms">Capture Permissions</a>
+        <a href="https://github.com/Vvynot/pakt/blob/main/docs/remote-agent.md" target="_blank" rel="noopener noreferrer" data-i18n="footerAgent">Remote Agent</a>
+        <a href="https://github.com/Vvynot/pakt/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer" data-i18n="footerSecurity">Security Policy</a>
+      </nav>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

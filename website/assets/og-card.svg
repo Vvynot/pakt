@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" role="img" aria-label="Pakt — Native Rust Packet, Timeline &amp; Topology Workbench">
+  <defs>
+    <linearGradient id="ogBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B0D12"/>
+      <stop offset="55%" stop-color="#0F1420"/>
+      <stop offset="100%" stop-color="#090D16"/>
+    </linearGradient>
+    <radialGradient id="ogGlowBlue" cx="76%" cy="22%" r="55%">
+      <stop offset="0%" stop-color="#2563EB" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#0891B2" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0B0D12" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="ogGlowPlum" cx="18%" cy="84%" r="48%">
+      <stop offset="0%" stop-color="#9333EA" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#0B0D12" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="iconTile" x1="20%" y1="8%" x2="80%" y2="92%">
+      <stop offset="0%" stop-color="#2F7EE8"/>
+      <stop offset="54%" stop-color="#174CA3"/>
+      <stop offset="100%" stop-color="#0B2354"/>
+    </linearGradient>
+    <linearGradient id="iconWave" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1E6AE0"/>
+      <stop offset="100%" stop-color="#0B2963"/>
+    </linearGradient>
+    <linearGradient id="tcpFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#2563EB" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="quicFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#0891B2" stop-opacity="0.02"/>
+    </linearGradient>
+    <linearGradient id="udpFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#C084FC" stop-opacity="0.26"/>
+      <stop offset="100%" stop-color="#9333EA" stop-opacity="0.02"/>
+    </linearGradient>
+    <clipPath id="chartClip">
+      <rect x="84" y="346" width="1032" height="194" rx="14"/>
+    </clipPath>
+  </defs>
+
+  <!-- Base obsidian surface -->
+  <rect width="1200" height="630" fill="url(#ogBg)"/>
+  <rect width="1200" height="630" fill="url(#ogGlowBlue)"/>
+  <rect width="1200" height="630" fill="url(#ogGlowPlum)"/>
+
+  <!-- Subtle precision grid -->
+  <g stroke="#FFFFFF" stroke-opacity="0.04" stroke-width="1">
+    <line x1="84" y1="0" x2="84" y2="630"/>
+    <line x1="1116" y1="0" x2="1116" y2="630"/>
+    <line x1="0" y1="72" x2="1200" y2="72"/>
+    <line x1="0" y1="558" x2="1200" y2="558"/>
+  </g>
+
+  <!-- Top Brand Row -->
+  <g transform="translate(84, 76)">
+    <rect width="64" height="64" rx="16" fill="url(#iconTile)" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1"/>
+    <circle cx="32" cy="32" r="21" fill="#F4FAFF"/>
+    <g fill="url(#iconWave)">
+      <rect x="18" y="28.5" width="2.8" height="7" rx="1.4"/>
+      <rect x="22.3" y="23.5" width="2.8" height="17" rx="1.4"/>
+      <rect x="26.6" y="26.2" width="2.8" height="11.6" rx="1.4"/>
+      <rect x="30.6" y="17.5" width="2.8" height="29" rx="1.4"/>
+      <rect x="34.6" y="26.2" width="2.8" height="11.6" rx="1.4"/>
+      <rect x="38.9" y="23.5" width="2.8" height="17" rx="1.4"/>
+      <rect x="43.2" y="28.5" width="2.8" height="7" rx="1.4"/>
+    </g>
+    <text x="82" y="43" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, sans-serif" font-size="34" font-weight="700" letter-spacing="-0.03em">Pakt</text>
+
+    <!-- Right pill badge -->
+    <g transform="translate(752, 13)">
+      <rect width="280" height="36" rx="18" fill="#161D2C" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1"/>
+      <circle cx="22" cy="18" r="4.5" fill="#10B981"/>
+      <text x="36" y="23" fill="#CBD5E1" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="14" font-weight="500">v0.21.13 · Open Source · Rust</text>
+    </g>
+  </g>
+
+  <!-- Main Editorial Headline -->
+  <text x="84" y="226" fill="#FFFFFF" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, sans-serif" font-size="60" font-weight="700" letter-spacing="-0.035em">Inspect the wire at 120 fps.</text>
+  <text x="84" y="274" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Inter, sans-serif" font-size="24" font-weight="400">Native Rust packet, timeline &amp; topology workbench for macOS, Windows &amp; Linux.</text>
+
+  <!-- Workbench Timeline Preview Card -->
+  <rect x="84" y="314" width="1032" height="236" rx="18" fill="#111622" stroke="#FFFFFF" stroke-opacity="0.11" stroke-width="1"/>
+
+  <!-- Card top bar -->
+  <g transform="translate(106, 336)">
+    <circle cx="6" cy="0" r="5" fill="#FF5F56"/>
+    <circle cx="24" cy="0" r="5" fill="#FFBD2E"/>
+    <circle cx="42" cy="0" r="5" fill="#27C93F"/>
+    <text x="68" y="4" fill="#94A3B8" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="13">en0 · Live  ·  Synchronized Log Timeline</text>
+
+    <!-- Protocol key -->
+    <g transform="translate(650, -4)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="13" font-weight="500">
+      <circle cx="0" cy="4" r="4" fill="#3B82F6"/><text x="10" y="8" fill="#CBD5E1">TCP</text>
+      <circle cx="60" cy="4" r="4" fill="#22D3EE"/><text x="70" y="8" fill="#CBD5E1">QUIC</text>
+      <circle cx="128" cy="4" r="4" fill="#C084FC"/><text x="138" y="8" fill="#CBD5E1">UDP</text>
+      <circle cx="192" cy="4" r="4" fill="#FBBF24"/><text x="202" y="8" fill="#CBD5E1">DNS</text>
+      <circle cx="256" cy="4" r="4" fill="#F87171"/><text x="266" y="8" fill="#CBD5E1">ICMP</text>
+    </g>
+  </g>
+  <line x1="84" y1="354" x2="1116" y2="354" stroke="#FFFFFF" stroke-opacity="0.07" stroke-width="1"/>
+
+  <!-- Multi-protocol stacked area waveform -->
+  <g clip-path="url(#chartClip)">
+    <!-- Hairline grid -->
+    <g stroke="#FFFFFF" stroke-opacity="0.05" stroke-width="1">
+      <line x1="84" y1="400" x2="1116" y2="400"/>
+      <line x1="84" y1="450" x2="1116" y2="450"/>
+      <line x1="84" y1="500" x2="1116" y2="500"/>
+      <line x1="342" y1="354" x2="342" y2="550"/>
+      <line x1="600" y1="354" x2="600" y2="550"/>
+      <line x1="858" y1="354" x2="858" y2="550"/>
+    </g>
+
+    <!-- Selected range highlight -->
+    <rect x="652" y="354" width="168" height="196" fill="#3B82F6" fill-opacity="0.09"/>
+    <line x1="652" y1="354" x2="652" y2="550" stroke="#3B82F6" stroke-opacity="0.65" stroke-width="1.5"/>
+    <line x1="820" y1="354" x2="820" y2="550" stroke="#3B82F6" stroke-opacity="0.65" stroke-width="1.5"/>
+
+    <!-- TCP curve -->
+    <path d="M 84 482 C 150 472, 190 422, 260 434 C 330 446, 380 390, 460 402 C 540 414, 590 452, 660 410 C 730 368, 790 388, 860 404 C 930 420, 990 374, 1054 388 C 1084 394, 1102 406, 1116 400 L 1116 550 L 84 550 Z" fill="url(#tcpFill)"/>
+    <path d="M 84 482 C 150 472, 190 422, 260 434 C 330 446, 380 390, 460 402 C 540 414, 590 452, 660 410 C 730 368, 790 388, 860 404 C 930 420, 990 374, 1054 388 C 1084 394, 1102 406, 1116 400" fill="none" stroke="#3B82F6" stroke-width="2.5"/>
+
+    <!-- QUIC curve -->
+    <path d="M 84 512 C 165 504, 215 470, 295 478 C 375 486, 430 444, 520 456 C 600 468, 675 426, 745 436 C 820 446, 890 462, 960 434 C 1020 410, 1074 428, 1116 422 L 1116 550 L 84 550 Z" fill="url(#quicFill)"/>
+    <path d="M 84 512 C 165 504, 215 470, 295 478 C 375 486, 430 444, 520 456 C 600 468, 675 426, 745 436 C 820 446, 890 462, 960 434 C 1020 410, 1074 428, 1116 422" fill="none" stroke="#22D3EE" stroke-width="2.2"/>
+
+    <!-- UDP curve -->
+    <path d="M 84 532 C 180 524, 260 510, 360 518 C 460 526, 540 492, 640 502 C 740 512, 830 486, 940 496 C 1015 502, 1075 488, 1116 492 L 1116 550 L 84 550 Z" fill="url(#udpFill)"/>
+    <path d="M 84 532 C 180 524, 260 510, 360 518 C 460 526, 540 492, 640 502 C 740 512, 830 486, 940 496 C 1015 502, 1075 488, 1116 492" fill="none" stroke="#C084FC" stroke-width="1.8"/>
+
+    <!-- DNS amber spikes -->
+    <path d="M 84 544 L 220 544 L 236 518 L 252 544 L 510 544 L 526 512 L 542 544 L 740 544 L 758 504 L 774 544 L 980 544 L 994 522 L 1010 544 L 1116 544" fill="none" stroke="#FBBF24" stroke-width="1.8"/>
+  </g>
+
+  <!-- LIVE edge tag -->
+  <g transform="translate(1042, 368)">
+    <rect width="58" height="22" rx="11" fill="#059669" fill-opacity="0.22" stroke="#10B981" stroke-opacity="0.6" stroke-width="1"/>
+    <circle cx="13" cy="11" r="3" fill="#34D399"/>
+    <text x="22" y="15" fill="#A7F3D0" font-family="'SF Mono', ui-monospace, monospace" font-size="10.5" font-weight="700">LIVE</text>
+  </g>
+
+  <!-- Bottom capability strip -->
+  <g transform="translate(84, 594)" font-family="'SF Mono', 'JetBrains Mono', ui-monospace, monospace" font-size="14" fill="#64748B">
+    <text x="0" y="0">Zero Drivers · SQLite Paged History · Interactive Bipartite Topology · MIT / Apache-2.0</text>
+    <text x="1032" y="0" text-anchor="end" fill="#94A3B8">vvynot.github.io/pakt</text>
+  </g>
+</svg>

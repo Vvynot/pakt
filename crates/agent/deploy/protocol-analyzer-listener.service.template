@@ -1,0 +1,29 @@
+# Administrator template only: replace the interface token before deployment.
+# Install the reviewed same-version binary at the root-owned path below.
+[Unit]
+Description=Protocol Analyzer explicitly started capture service
+
+[Service]
+Type=simple
+User=analyst
+Group=analyst
+ExecStart=/usr/local/libexec/protocol-analyzer/protocol-analyzer-agent serve --state-dir /var/lib/protocol-analyzer/state --quota-bytes 536870912 --segment-bytes 33554432 --capture-interface REPLACE_INTERFACE
+RuntimeMaxSec=12min
+TimeoutStopSec=20s
+Restart=no
+UMask=0077
+CapabilityBoundingSet=CAP_NET_RAW
+AmbientCapabilities=CAP_NET_RAW
+NoNewPrivileges=yes
+PrivateNetwork=no
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/protocol-analyzer/state
+RestrictAddressFamilies=AF_UNIX AF_PACKET AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# Deliberately no [Install] section: do not enable at boot.

@@ -1,0 +1,13 @@
+#!/bin/sh
+# Administrator-installed, root-owned fixed entry point. No user arguments.
+[ "$#" -eq 0 ] || exit 43
+LC_ALL=C
+export LC_ALL
+result=$(/usr/bin/sudo -n -- /usr/bin/systemctl --no-ask-password start protocol-analyzer-listener.service 2>&1)
+status=$?
+[ "$status" -eq 0 ] && exit 0
+case "$result" in
+  *"could not be found"*|*"not found"*) exit 41 ;;
+  *"password is required"*|*"a password is required"*|*"not allowed to execute"*|*"not allowed to run sudo"*|*"not in the sudoers"*|*"authentication is required"*|*"no tty present"*|*"must have a tty"*) exit 42 ;;
+  *) exit 43 ;;
+esac

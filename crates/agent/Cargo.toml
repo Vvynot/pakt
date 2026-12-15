@@ -1,0 +1,23 @@
+[package]
+name = "protocol-analyzer-agent"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Pakt remote capture agent and SSH bridge service"
+
+[features]
+offline-growth-harness = []
+
+[dependencies]
+protocol-analyzer-paged-history = { path = "../paged-history" }
+protocol-analyzer-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

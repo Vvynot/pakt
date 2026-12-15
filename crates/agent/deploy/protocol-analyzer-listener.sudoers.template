@@ -1,0 +1,2 @@
+# Administrator review/install only. No wildcards, SETENV or additional commands.
+analyst ALL=(root) NOPASSWD: /usr/bin/systemctl --no-ask-password start protocol-analyzer-listener.service

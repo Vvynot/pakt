@@ -1,0 +1,244 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag (e.g. v0.21.13). Leave blank to infer from ProtocolAnalyzer.rc."
+        required: false
+        type: string
+      draft:
+        description: "Publish as a draft GitHub Release (recommended for manual runs)"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  resolve-version:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute validated tag and semantic version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          ref_type = os.environ.get("GITHUB_REF_TYPE", "")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          manual = os.environ.get("INPUT_VERSION", "").strip()
+
+          if ref_type == "tag" and ref_name:
+              raw = ref_name
+          elif manual:
+              raw = manual
+          else:
+              rc = Path("crates/desktop/assets/ProtocolAnalyzer.rc").read_text(encoding="utf-8")
+              match = re.search(r'VALUE\s+"ProductVersion"\s*,\s*"([0-9]+\.[0-9]+\.[0-9]+)', rc)
+              if not match:
+                  raise SystemExit("Unable to infer version from ProtocolAnalyzer.rc")
+              raw = f"v{match.group(1)}"
+
+          tag = raw if raw.startswith("v") else f"v{raw}"
+          version = tag[1:]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?", version):
+              raise SystemExit(f"Invalid semantic version derived from {raw!r}: {version!r}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"tag={tag}\n")
+              fh.write(f"version={version}\n")
+          print(f"Resolved release tag={tag}, version={version}")
+          PY
+
+  build-macos:
+    name: Build macOS (arm64)
+    needs: resolve-version
+    runs-on: macos-latest
+    env:
+      VERSION: ${{ needs.resolve-version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (aarch64-apple-darwin)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked --target aarch64-apple-darwin
+
+      - name: Package Pakt.app, pakt-cli, and pakt-agent
+        run: |
+          mkdir -p dist/stage
+          python3 scripts/package_mac_local.py \
+            --binary target/aarch64-apple-darwin/release/protocol-analyzer-desktop \
+            --output dist/stage/Pakt.app \
+            --build "${GITHUB_RUN_NUMBER}" \
+            --version "${VERSION}"
+          cp target/aarch64-apple-darwin/release/protocol-analyzer-cli dist/stage/pakt-cli
+          cp target/aarch64-apple-darwin/release/protocol-analyzer-agent dist/stage/pakt-agent
+          chmod 755 dist/stage/pakt-cli dist/stage/pakt-agent
+          cp LICENSE-MIT LICENSE-APACHE README.md dist/stage/
+          ditto -c -k --sequesterRsrc dist/stage "dist/pakt-${VERSION}-macos-arm64.zip"
+          ls -lh "dist/pakt-${VERSION}-macos-arm64.zip"
+
+      - name: Upload macOS release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: dist/pakt-*-macos-arm64.zip
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x64)
+    needs: resolve-version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.resolve-version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        shell: pwsh
+        run: cargo build --release --workspace --locked --target x86_64-pc-windows-msvc
+
+      - name: Package and audit standalone Windows x64 ZIP
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $out = "dist/pakt-$env:VERSION-windows-x64.zip"
+          python scripts/package_windows.py `
+            --bin target/x86_64-pc-windows-msvc/release `
+            --target x86_64-pc-windows-msvc `
+            --output $out
+          python scripts/audit_windows_demo.py $out
+          Get-Item $out | Format-Table Name, Length
+
+      - name: Upload Windows release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: dist/pakt-*-windows-x64.zip
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (x86_64)
+    needs: resolve-version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.resolve-version.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop & SQLite system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libsqlite3-dev \
+            libgtk-3-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libssl-dev
+
+      - name: Install Rust toolchain (x86_64-unknown-linux-gnu)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release --workspace --locked --target x86_64-unknown-linux-gnu
+
+      - name: Package Linux x86_64 tarball
+        run: |
+          mkdir -p dist
+          OUT="dist/pakt-${VERSION}-linux-x86_64.tar.gz"
+          python3 scripts/package_linux.py \
+            --bin target/x86_64-unknown-linux-gnu/release \
+            --output "${OUT}" \
+            --version "${VERSION}"
+          ls -lh "${OUT}"
+
+      - name: Upload Linux release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: dist/pakt-*-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs:
+      - resolve-version
+      - build-macos
+      - build-windows
+      - build-linux
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.resolve-version.outputs.tag }}
+      VERSION: ${{ needs.resolve-version.outputs.version }}
+      IS_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft }}
+    steps:
+      - name: Download all platform archives
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: release-assets
+        run: |
+          sha256sum pakt-* | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        working-directory: release-assets
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" pakt-* SHA256SUMS.txt --clobber
+          else
+            FLAGS=(--title "Pakt ${TAG}" --generate-notes)
+            if [ "${IS_DRAFT}" = "true" ]; then
+              FLAGS+=(--draft)
+            fi
+            gh release create "${TAG}" pakt-* SHA256SUMS.txt "${FLAGS[@]}"
+          fi

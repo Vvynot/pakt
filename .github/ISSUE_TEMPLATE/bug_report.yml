@@ -1,0 +1,93 @@
+name: Bug report
+description: Report a bug, crash, decoding error, or capture regression in Pakt.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue in **Pakt**.
+        If this is a security vulnerability, please report it privately via **GitHub Security Advisories** instead of opening a public issue.
+        Do not attach private captures, credentials, or sensitive hostnames.
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      description: Which platform were you running Pakt on?
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows (x64)
+        - Linux (x86_64)
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: capture-mode
+    attributes:
+      label: Capture / Analysis Mode
+      description: Which workflow were you using when the issue occurred?
+      options:
+        - Offline PCAP / PCAPNG
+        - Local Live Capture
+        - Remote SSH Agent
+        - CLI (protocol-analyzer-cli)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Pakt Version or Commit
+      description: Release tag (e.g. v0.21.13) or `git rev-parse --short HEAD`.
+      placeholder: "v0.21.13"
+    validations:
+      required: true
+
+  - type: input
+    id: os-version
+    attributes:
+      label: OS Version & Capture Backend
+      description: E.g. macOS 15.x (PKTAP), Windows 11 24H2 (PktMon / SIO_RCVALL), Ubuntu 24.04 (AF_PACKET).
+      placeholder: "macOS 15.2 (PKTAP)"
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps
+      description: Step-by-step instructions to reproduce the issue (mention a fixture in `fixtures/` if applicable).
+      placeholder: |
+        1. Open `fixtures/demo_traffic.pcap`
+        2. ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or Diagnostics
+      description: Paste sanitized error messages, terminal output, or panic backtraces.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: hygiene
+    attributes:
+      label: Safety Check
+      options:
+        - label: I have removed any sensitive packet payloads, private IPs, and credentials from this report.
+          required: true

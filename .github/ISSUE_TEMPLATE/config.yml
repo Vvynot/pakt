@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Pakt Homepage & Documentation
+    url: https://vvynot.github.io/pakt
+    about: Browse Pakt overview, platform capabilities, and quick-start guides.
+  - name: GitHub Discussions
+    url: https://github.com/Vvynot/pakt/discussions
+    about: Ask questions, share investigation workflows, or discuss ideas with maintainers.
+  - name: Security Advisories
+    url: https://github.com/Vvynot/pakt/security/advisories/new
+    about: Privately disclose security vulnerabilities (do not open a public issue).

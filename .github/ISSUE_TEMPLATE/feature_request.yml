@@ -1,0 +1,43 @@
+name: Feature request
+description: Propose a new protocol decoder, workbench capability, CLI command, or platform improvement.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component / Area
+      options:
+        - Protocol Decoders (core)
+        - Paged History & Query Engine (paged-history)
+        - Desktop Workbench UI (desktop)
+        - CLI (cli)
+        - Remote SSH Agent (agent)
+        - Packaging / Cross-Platform Support
+        - Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What workflow or investigation problem are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the behavior, UI interaction, CLI interface, or protocol coverage you have in mind.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered & Additional Context
+      description: Mention any trade-offs, RFC references, sample packet specs, or compatibility constraints.
+    validations:
+      required: false

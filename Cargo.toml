@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/paged-history",
+    "crates/agent",
+    "crates/cli",
+    "crates/desktop",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Vvynot/pakt"
+homepage = "https://vvynot.github.io/pakt"
+authors = ["Vvynot"]
+keywords = ["network", "packet-analyzer", "pcap", "pcapng", "wireshark"]
+categories = ["network-programming", "command-line-utilities", "visualization"]
+
+[workspace.metadata.pakt]
+version = "0.21.13"
+build = 133

@@ -1,0 +1,48 @@
+# Rust / Cargo build outputs
+/target
+**/target
+**/*.rs.bk
+*.pdb
+
+# Release & packaging staging artifacts
+/dist
+dist/
+*.app/
+*.dmg
+*.tar.gz
+*.zip
+SHA256SUMS.txt
+
+# Local desktop runtime/staging binaries & captures
+crates/desktop/bin/
+*.pcap.local
+*.pcapng.local
+*.meta.txt
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.sqlite3-journal
+
+# Python caches (fixture & packaging scripts)
+__pycache__/
+*.py[cod]
+.venv/
+
+# macOS / Windows / Linux OS clutter
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*~
+
+# Editors & IDEs
+*.swp
+*.swo
+.vscode/
+.idea/
+*.iml
+.zed/
