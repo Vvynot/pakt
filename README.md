@@ -10,7 +10,7 @@
 
 <br />
 
-**[▶ Try Live in Browser](https://vvynot.github.io/pakt/)** &nbsp;·&nbsp; **[⬇ Download v0.21.15](https://github.com/Vvynot/pakt/releases/latest)** &nbsp;·&nbsp; **[📖 Documentation](docs/README.md)** &nbsp;·&nbsp; **[🧩 Modular Fork Guide](docs/modular-fork-guide.md)** &nbsp;·&nbsp; **[🗺️ Roadmap](docs/roadmap.md)**
+**[▶ Try Live in Browser](https://vvynot.github.io/pakt/)** &nbsp;·&nbsp; **[⬇ Download v0.21.16](https://github.com/Vvynot/pakt/releases/latest)** &nbsp;·&nbsp; **[📖 Documentation](docs/README.md)** &nbsp;·&nbsp; **[🧩 Modular Fork Guide](docs/modular-fork-guide.md)** &nbsp;·&nbsp; **[🗺️ Roadmap](docs/roadmap.md)**
 
 <br />
 
@@ -77,11 +77,11 @@ Download verified portable archives (`10–14 MB`) from **[GitHub Releases](http
 
 | Platform | Archive | What's Inside |
 | :--- | :--- | :--- |
-| **macOS** *(Apple Silicon)* | `pakt-0.21.15-macos-arm64.zip` | `Pakt.app` (AppKit Menu Bar monitor + detail drawer), `pakt-cli`, `pakt-agent` |
-| **Windows** *(x64 Portable)* | `pakt-0.21.15-windows-x64.zip` | `Pakt.exe` (Win32 Fluent tray flyout, bundled SQLite, zero Npcap), `pakt-cli.exe`, `pakt-agent.exe` |
-| **Linux** *(x86_64 Tarball)* | `pakt-0.21.15-linux-x86_64.tar.gz` | `pakt`, `pakt-cli`, `pakt-agent`, `.desktop` launcher & sample fixtures |
+| **macOS** *(Apple Silicon)* | `pakt-0.21.16-macos-arm64.zip` | `Pakt.app` (AppKit Menu Bar monitor + detail drawer), `pakt-cli`, `pakt-agent` |
+| **Windows** *(x64 Portable)* | `pakt-0.21.16-windows-x64.zip` | `Pakt.exe` (Win32 Fluent tray flyout, bundled SQLite, zero Npcap), `pakt-cli.exe`, `pakt-agent.exe` |
+| **Linux** *(x86_64 Tarball)* | `pakt-0.21.16-linux-x86_64.tar.gz` | `pakt`, `pakt-cli`, `pakt-agent`, `.desktop` launcher & sample fixtures |
 
-In Windows source builds, single-click the notification icon for [Quick Monitor](docs/platforms-and-comparison.md#windows-quick-monitor). Double-click to restore the workbench or right-click for the tray menu.
+On Windows, single-click the notification icon for [Quick Monitor](docs/platforms-and-comparison.md#windows-quick-monitor). Double-click to restore the workbench or right-click for the tray menu.
 
 Or run from source with stable Rust (Edition 2021):
 

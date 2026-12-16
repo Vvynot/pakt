@@ -7,16 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.16] - 2026-12-16
+
+Windows Quick Monitor macOS-parity upgrade, unified cross-platform monitor presentation core, live diagnostics stability fixes, and streamlined modular documentation (**Build 136**).
+
 ### Changed
 
-- Windows Quick Monitor now shows directional rates, a 60-second chart, pinned rules, live topology, bookmarks and alerts. Windows and macOS share rate formatting, log scales and the application and peer rule builders.
-- The diagnostics header identifies the analysis snapshot and explains the frame and byte limits.
+- **Windows Quick Monitor Dashboard (macOS Parity)**
+  - Upgraded the Win32 Quick Monitor (`tray_windows/*`) to a 400-DIP single-blit antialiased dashboard (`tiny-skia` + `ab_glyph`) with directional upload/download/unclassified rates, a 60-second log-scale rate/packet chart with hover scrub, up to 6 pinned watch rules with inline sparklines, clickable live topology (apps & peers), alerts & drops summary, **Last 1m**, **Mark**, top **Pin**, keyboard navigation (`Tab`/arrows/`Enter`/`Space`/`Esc`), copy summary feedback, and PerMonitorV2 DPI scaling (100%–200%+).
+- **Unified Cross-Platform Monitor Presentation Core (`live_telemetry::display`)**
+  - Consolidated shared presentation logic across macOS (`resident/`) and Windows (`tray_windows/`): Fritsch-Carlson monotone cubic Bezier curves (`monotone_cubic_segments`), `short_protocol_tag` / `ProtocolKind`, `ordered_recent_alerts` & bilingual alert summary translation, `health_is_severe`, `format_health_headline`, `format_watch_rate_localized`, `format_scrub_readout_localized`, `format_elapsed`, `TimelineBin::total_bps`, and `next_watch_color_idx`.
+- **Streamlined Documentation & Diagnostics Clarity**
+  - Slimmed `README.md` and split platform matrices, tool comparisons, CLI recipes, and the public roadmap into `docs/` with automated CI relative-link verification (`scripts/check_docs_links.py`).
+  - Diagnostics header now identifies the active analysis snapshot clearly alongside frame and byte bounds.
 
 ### Fixed
 
-- Fixed overlapping connection actions and clipped two-line rows at fractional display scales. Windows control labels use the system UI font when available.
-- Kept Copy Summary and its menu available between compatible live appends. Clicking synchronizes the list before the report takes a strict snapshot.
-- Anchored the Windows panel to the taskbar work area when opened from hidden icons. Numeric updates no longer modify the shell icon.
+- Fixed overlapping connection action buttons and clipped two-line endpoint rows at fractional Windows display scales, tied row presses to visible object & generation identity across live refreshes, and aligned Windows UI control labels to system `Segoe UI`.
+- Kept **Copy Summary** and its menu available between compatible append-only live capture updates while synchronizing strictly on click.
+- Anchored the Windows Quick Monitor cleanly to the taskbar work area when opened from Explorer's hidden-icons flyout, avoided calling `Shell_NotifyIconW(NIM_MODIFY)` on numeric telemetry ticks, added a crisp 1px outer border fallback on Windows 10 when DWM rounded corners are unavailable, and fixed a macOS `SO_RCVTIMEO` `EINVAL` test race on exit.
 
 ## [0.21.15] - 2026-12-15
 
@@ -111,7 +120,8 @@ Initial public open-source release of **Pakt** under dual `MIT OR Apache-2.0` li
 - **Cross-Platform CI, Release & Website Automation**
   - 3-OS GitHub Actions CI matrix (`macos-latest`, `ubuntu-latest`, `windows-latest`) enforcing `-D warnings`, packaging verification, and automated GitHub Releases with `SHA256SUMS.txt`.
 
-[Unreleased]: https://github.com/Vvynot/pakt/compare/v0.21.15...HEAD
+[Unreleased]: https://github.com/Vvynot/pakt/compare/v0.21.16...HEAD
+[0.21.16]: https://github.com/Vvynot/pakt/compare/v0.21.15...v0.21.16
 [0.21.15]: https://github.com/Vvynot/pakt/compare/v0.21.14...v0.21.15
 [0.21.14]: https://github.com/Vvynot/pakt/compare/v0.21.13...v0.21.14
 [0.21.13]: https://github.com/Vvynot/pakt/releases/tag/v0.21.13

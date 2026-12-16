@@ -14,8 +14,8 @@ DEFAULT_BUNDLE_ID = "io.github.vvynot.pakt"
 def main():
     root = Path(__file__).resolve().parents[1]
     base_info = plistlib.loads((root / "crates/desktop/Info.local.plist").read_bytes())
-    default_version = str(base_info.get("CFBundleShortVersionString", "0.21.15"))
-    default_build = int(base_info.get("CFBundleVersion", "135"))
+    default_version = str(base_info.get("CFBundleShortVersionString", "0.21.16"))
+    default_build = int(base_info.get("CFBundleVersion", "136"))
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
