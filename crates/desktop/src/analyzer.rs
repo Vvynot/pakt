@@ -18523,6 +18523,11 @@ mod cross_platform_tests {
         let mut parent_sock = {
             let (client, parent_sock) = crate::resident::Client::test_active_for_exit();
             assert!(client.phase().active());
+            // Configure SO_RCVTIMEO before on_exit drops the peer end; macOS XNU can
+            // return EINVAL when setting socket options on an already-closed peer.
+            parent_sock
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
             shared.local.capture.companion = Some(client);
             parent_sock
         };
@@ -18534,9 +18539,6 @@ mod cross_platform_tests {
         {
             use std::io::Read as _;
             assert!(shared.local.capture.companion.is_none());
-            parent_sock
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .unwrap();
             let mut bytes = Vec::new();
             parent_sock.read_to_end(&mut bytes).unwrap();
             assert!(

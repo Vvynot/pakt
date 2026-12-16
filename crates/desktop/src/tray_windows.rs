@@ -749,6 +749,7 @@ mod win32 {
         bounds: Cell<PixelRect>,
         flyout_tracking_leave: Cell<bool>,
         flyout_dismissing: Cell<bool>,
+        dwm_rounded: Cell<bool>,
         last_flyout_blur_ms: Cell<u64>,
     }
 
@@ -1180,6 +1181,24 @@ mod win32 {
             for pixel in image.data_mut().chunks_exact_mut(4) {
                 pixel.swap(0, 2);
             }
+            // On Windows 10 (where DWMWA_WINDOW_CORNER_PREFERENCE is unsupported),
+            // paint a crisp 1px outer frame so the flyout stays distinct over light windows.
+            let (uw, uh) = (image.width() as usize, image.height() as usize);
+            if !wc.dwm_rounded.get() && uw >= 2 && uh >= 2 {
+                let border = [0xdcu8, 0xd8, 0xd6, 0xff]; // #d6d8dc in BGRA
+                let data = image.data_mut();
+                for x in 0..uw {
+                    data[x * 4..x * 4 + 4].copy_from_slice(&border);
+                    let bot = ((uh - 1) * uw + x) * 4;
+                    data[bot..bot + 4].copy_from_slice(&border);
+                }
+                for y in 0..uh {
+                    let left = (y * uw) * 4;
+                    let right = (y * uw + uw - 1) * 4;
+                    data[left..left + 4].copy_from_slice(&border);
+                    data[right..right + 4].copy_from_slice(&border);
+                }
+            }
             let mut info: BitmapInfo = zeroed();
             info.header_size = 40;
             info.width = w;
@@ -1553,7 +1572,7 @@ mod win32 {
                         hinstance,
                         null_mut(),
                     );
-                    if !flyout_hwnd.is_null() {
+                    let dwm_rounded = if !flyout_hwnd.is_null() {
                         // Request native Windows 11 rounded corners + shadow; harmless no-op on Win10.
                         let corner_pref = DWMWCP_ROUND;
                         DwmSetWindowAttribute(
@@ -1561,8 +1580,10 @@ mod win32 {
                             DWMWA_WINDOW_CORNER_PREFERENCE,
                             (&corner_pref as *const u32) as *const c_void,
                             size_of::<u32>() as u32,
-                        );
-                    }
+                        ) == 0
+                    } else {
+                        false
+                    };
 
                     let icon = load_small_tray_icon(hinstance);
                     let taskbar_msg_name = wide_null("TaskbarCreated");
@@ -1605,6 +1626,7 @@ mod win32 {
                         bounds: Cell::new(PixelRect::default()),
                         flyout_tracking_leave: Cell::new(false),
                         flyout_dismissing: Cell::new(false),
+                        dwm_rounded: Cell::new(dwm_rounded),
                         last_flyout_blur_ms: Cell::new(0),
                     });
                     let raw_ctx = Box::into_raw(boxed);
