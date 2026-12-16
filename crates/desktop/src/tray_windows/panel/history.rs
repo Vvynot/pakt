@@ -1,7 +1,8 @@
 use super::*;
 use crate::live_telemetry::display::{
-    format_cumulative_totals_localized, grid_tick_label_visible, log_bps_ceiling, log_grid_ticks,
-    log_pps_ceiling, log_y_norm, LOG_BPS_FLOOR, LOG_PPS_FLOOR,
+    format_cumulative_totals_localized, format_scrub_readout_localized, grid_tick_label_visible,
+    log_bps_ceiling, log_grid_ticks, log_pps_ceiling, log_y_norm, monotone_cubic_segments,
+    LOG_BPS_FLOOR, LOG_PPS_FLOOR,
 };
 use crate::tray_windows::canvas::color;
 use tiny_skia::{GradientStop, LinearGradient, Paint, Point, SpreadMode, Transform};
@@ -22,7 +23,7 @@ impl Dashboard<'_> {
             (self.tr("↓ Down", "↓ 下行"), down_rate, down_total, BLUE),
             (
                 self.tr("Total rate", "总速率"),
-                speed(sum(&rate)),
+                speed(rate.total_bps()),
                 peak,
                 MUTED,
             ),
@@ -68,25 +69,11 @@ impl Dashboard<'_> {
         if let Some(slot) = hover {
             let bin = &d.history[slot + len - SECONDS];
             let age = SECONDS - 1 - slot;
-            let time = if age == 0 {
-                end.to_owned()
-            } else {
-                format!("−{age}s")
-            };
-            let mut labels = vec![time];
-            if bin.other_bps == 0 || bin.up_bps > 0 || bin.down_bps > 0 {
-                labels.push(format!("↑ {}", speed(bin.up_bps)));
-                labels.push(format!("↓ {}", speed(bin.down_bps)));
+            let (mut readout, badge) = format_scrub_readout_localized(self.lang, bin, age, end);
+            if let Some((tag, _)) = badge {
+                readout.push_str(" · ");
+                readout.push_str(&tag);
             }
-            if bin.other_bps > 0 {
-                labels.push(format!(
-                    "{} {}",
-                    self.tr("Other", "其他"),
-                    speed(bin.other_bps)
-                ));
-            }
-            labels.push(format!("{} pps", bin.pps));
-            let readout = labels.join(" · ");
             self.canvas
                 .text([24., 135., 274., 20.], &readout, 9.5, true, TEXT, Left);
         } else {
@@ -238,22 +225,32 @@ impl Dashboard<'_> {
         }
     }
 
-    // Horizontal endpoint tangents prevent overshoot at bursts and at zero.
+    // Shared Fritsch-Carlson monotone cubic Bezier curves matching macOS,
+    // staying smooth without overshooting bursts or dipping below zero.
     fn series(&mut self, points: Vec<(f32, f32)>, ink: Ink, width: f32) {
         let Some(&(first_x, first_y)) = points.first() else {
             return;
         };
         let &(last_x, last_y) = points.last().unwrap();
         if points.len() > 1 {
+            let [_, y, _, h] = PLOT;
+            let pts64: Vec<(f64, f64)> = points
+                .iter()
+                .map(|&(px, py)| (px as f64, py as f64))
+                .collect();
+            let segs = monotone_cubic_segments(&pts64, y as f64, (y + h) as f64);
             let mut path = PathBuilder::new();
             path.move_to(first_x, first_y);
-            for pair in points.windows(2) {
-                let (ax, ay) = pair[0];
-                let (bx, by) = pair[1];
-                let mid = (ax + bx) * 0.5;
-                path.cubic_to(mid, ay, mid, by, bx, by);
+            for seg in segs {
+                path.cubic_to(
+                    seg.cp1.0 as f32,
+                    seg.cp1.1 as f32,
+                    seg.cp2.0 as f32,
+                    seg.cp2.1 as f32,
+                    seg.end.0 as f32,
+                    seg.end.1 as f32,
+                );
             }
-            let [_, y, _, h] = PLOT;
             let line = path.clone().finish();
             path.line_to(last_x, y + h);
             path.line_to(first_x, y + h);

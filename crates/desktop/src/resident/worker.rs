@@ -5,8 +5,8 @@ use super::{library::Target, now_ns, Command, MenuBarStyle, Phase, Publication, 
 use crate::{
     live_tail::{merge_tail_rows, IPC_TAIL_BATCH_LIMIT},
     live_telemetry::{
-        app_watch, peer_watch, ErrorCounts, TelemetrySnapshot, TimelineBin, WatchLiveSample,
-        WatchRule, MAX_STATUS_WATCHES, WATCH_SPARK_SLOTS,
+        app_watch, next_watch_color_idx, peer_watch, ErrorCounts, TelemetrySnapshot, TimelineBin,
+        WatchLiveSample, WatchRule, MAX_STATUS_WATCHES, WATCH_SPARK_SLOTS,
     },
     local_viewport::{ActiveRecording, ActiveWindow},
     platform::{CaptureController, CaptureEvent},
@@ -876,9 +876,7 @@ impl Recorder {
     }
 
     fn next_watch_color(&self) -> u8 {
-        (0..MAX_STATUS_WATCHES as u8)
-            .find(|&c| !self.watches.iter().any(|w| w.color_idx == c))
-            .unwrap_or((self.watches.len() % MAX_STATUS_WATCHES) as u8)
+        next_watch_color_idx(self.watches.iter().map(|w| w.color_idx))
     }
 
     fn pin_watch_rule(&mut self, rule: WatchRule) -> bool {

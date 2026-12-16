@@ -70,7 +70,27 @@ const GENERIC_BUNDLE_SUFFIXES: &[&str] = &[
 
 pub(crate) const MAX_STATUS_WATCHES: usize = 6;
 pub(crate) const WATCH_SPARK_SLOTS: usize = 30;
+pub(crate) const MAX_TIMELINE_SLOTS: usize = 60;
+pub(crate) const MAX_TOPO_NODES: usize = 3;
+pub(crate) const MAX_ALERT_ROWS: usize = 2;
 const MAX_WATCH_OR_BRANCHES: usize = 64;
+
+/// Pick the first unused watch-rule palette index in `0..MAX_STATUS_WATCHES`,
+/// falling back to round-robin if all palette slots are occupied.
+pub(crate) fn next_watch_color_idx<I: IntoIterator<Item = u8>>(used: I) -> u8 {
+    let mut occupied = [false; MAX_STATUS_WATCHES];
+    let mut count = 0usize;
+    for idx in used {
+        count += 1;
+        if let Some(slot) = occupied.get_mut(idx as usize) {
+            *slot = true;
+        }
+    }
+    occupied
+        .iter()
+        .position(|&used| !used)
+        .unwrap_or(count % MAX_STATUS_WATCHES) as u8
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -454,6 +474,14 @@ pub(crate) struct TimelineBin {
     pub errors: u32,
     pub warnings: u32,
     pub marked: bool,
+}
+
+impl TimelineBin {
+    pub(crate) fn total_bps(&self) -> u64 {
+        self.down_bps
+            .saturating_add(self.up_bps)
+            .saturating_add(self.other_bps)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -163,35 +163,6 @@ pub(crate) const TRAY_WINDOW_CLASS: &str = "ProtocolAnalyzerTrayWindow";
 #[cfg(windows)]
 pub(crate) const FLYOUT_WINDOW_CLASS: &str = "ProtocolAnalyzerTrayFlyout";
 
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn format_rate_pps(pps: f64, lang: crate::i18n::Language) -> String {
-    let pps = if pps.is_finite() && pps > 0.0 {
-        pps
-    } else {
-        0.0
-    };
-    let val = if pps >= 10_000.0 {
-        format!("{:.1}k", pps / 1_000.0)
-    } else {
-        crate::theme::grouped_u64(pps.round() as u64)
-    };
-    if lang.is_en() {
-        format!("{val} pkt/s")
-    } else {
-        format!("{val} 包/秒")
-    }
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-pub(crate) fn format_frames_total(frames: u64, lang: crate::i18n::Language) -> String {
-    let grouped = crate::theme::grouped_u64(frames);
-    if lang.is_en() {
-        format!("{grouped} frames")
-    } else {
-        format!("{grouped} 帧")
-    }
-}
-
 /// Pure rectangle helper used to anchor and hit-test the Windows quick monitor flyout.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1980,6 +1951,7 @@ mod tests {
 
     #[test]
     fn tray_rate_formatters_track_live_throughput() {
+        use crate::live_telemetry::display::{format_frames_total, format_rate_pps};
         assert_eq!(format_rate_pps(42.0, crate::i18n::Language::En), "42 pkt/s");
         assert_eq!(
             format_rate_pps(42.0, crate::i18n::Language::ZhCn),

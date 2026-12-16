@@ -2,7 +2,8 @@
 //! The decoder owns the hot path. The UI only takes a bounded snapshot (or reuses
 //! its last one while the decoder has the lock).
 use crate::live_telemetry::{
-    LiveTelemetry, TelemetrySnapshot, TimelineBin, WatchLiveSample, WatchRule, WATCH_SPARK_SLOTS,
+    LiveTelemetry, TelemetrySnapshot, TimelineBin, WatchLiveSample, WatchRule, MAX_TIMELINE_SLOTS,
+    WATCH_SPARK_SLOTS,
 };
 use protocol_analyzer_core::{ObservedFrame, PacketDirection};
 use std::{
@@ -12,7 +13,7 @@ use std::{
 };
 
 pub(crate) type SharedMonitor = Arc<parking_lot::Mutex<Monitor>>;
-pub(super) const SECONDS: usize = 60;
+pub(super) const SECONDS: usize = MAX_TIMELINE_SLOTS;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Readout {
@@ -89,12 +90,6 @@ impl Command {
             Self::LastMinute | Self::Topology | Self::Diagnostics | Self::FocusWatch(_)
         )
     }
-}
-
-pub(super) fn sum(bin: &TimelineBin) -> u64 {
-    bin.down_bps
-        .saturating_add(bin.up_bps)
-        .saturating_add(bin.other_bps)
 }
 
 pub(crate) struct Monitor {
@@ -175,7 +170,7 @@ impl Monitor {
     }
 
     fn finish_second(&mut self) {
-        self.data.peak = self.data.peak.max(sum(&self.current));
+        self.data.peak = self.data.peak.max(self.current.total_bps());
         if self.data.history.len() == SECONDS {
             self.data.history.pop_front();
         }
@@ -332,7 +327,7 @@ mod tests {
             (first.up_bps, first.down_bps, first.other_bps),
             (1_000, 80, 40)
         );
-        assert_eq!((first.pps, sum(&first)), (28, 1_120));
+        assert_eq!((first.pps, first.total_bps()), (28, 1_120));
         assert_eq!(speed(first.up_bps), "1 KB/s");
         m.advance(2);
         assert_eq!(m.data.history[1], TimelineBin::default());
@@ -364,7 +359,7 @@ mod tests {
         assert_eq!(readout.peak, 120);
         assert_eq!(readout.history.len(), 1);
         let bin = &readout.history[0];
-        assert_eq!((sum(bin), bin.pps, bin.marked), (120, 3, true));
+        assert_eq!((bin.total_bps(), bin.pps, bin.marked), (120, 3, true));
         assert_eq!(readout.details.errors.tcp_rst, 3);
         assert!(readout.details.top_apps.iter().any(|a| a.name == "Example"));
         assert!(!readout.details.links.is_empty());

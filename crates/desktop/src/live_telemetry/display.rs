@@ -1,6 +1,22 @@
-//! Shared formatting and log axes for the Windows and macOS live monitors.
-//! The headline rates and byte totals use decimal units. Keep the established
-//! chart ladder and compact tick labels identical across both native views.
+//! Shared presentation logic, formatting, protocol taxonomy, alert/health
+//! summaries, and monotone cubic curve math for both native live monitors
+//! (macOS AppKit Menu Bar popover & Windows Win32/tiny-skia Quick Monitor).
+//!
+//! Headline rates and byte totals use decimal units; log axes, watch color
+//! allocation, alert ordering, and Bezier monotonicity stay identical across
+//! both platforms.
+
+use super::{
+    friendly_process_name, AlertKind, MiniPeerNode, RecentAlert, TelemetrySnapshot, TimelineBin,
+    MAX_ALERT_ROWS, MAX_STATUS_WATCHES,
+};
+use crate::i18n::{t, Language};
+
+/// Canonical 6-slot watch track accent colors (RGB hex) shared across desktop monitors.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const TRACK_COLOR_HEX: [u32; MAX_STATUS_WATCHES] = [
+    0x087bff, 0x00a977, 0x8860cc, 0xc67408, 0xec558d, 0x258d9d,
+];
 
 pub(crate) fn speed(v: u64) -> String {
     match v {
@@ -18,6 +34,353 @@ pub(crate) fn format_bytes(v: u64) -> String {
         1_000_000..=999_999_999 => format!("{:.1} MB", v as f64 / 1e6),
         _ => format!("{:.2} GB", v as f64 / 1e9),
     }
+}
+
+pub(crate) fn format_elapsed(secs: u64) -> String {
+    format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn format_rate_pps(pps: f64, lang: Language) -> String {
+    let pps = if pps.is_finite() && pps > 0.0 {
+        pps
+    } else {
+        0.0
+    };
+    let val = if pps >= 10_000.0 {
+        format!("{:.1}k", pps / 1_000.0)
+    } else {
+        format_count(pps.round() as u64)
+    };
+    if lang.is_en() {
+        format!("{val} pkt/s")
+    } else {
+        format!("{val} 包/秒")
+    }
+}
+
+pub(crate) fn format_frames_total(frames: u64, lang: Language) -> String {
+    let grouped = format_count(frames);
+    if lang.is_en() {
+        format!("{grouped} frames")
+    } else {
+        format!("{grouped} 帧")
+    }
+}
+
+pub(crate) fn format_watch_rate_localized(
+    lang: Language,
+    is_live: bool,
+    up_bps: u64,
+    down_bps: u64,
+    other_bps: u64,
+    total_frames: u64,
+) -> String {
+    if is_live {
+        if up_bps > 0 && down_bps > 0 {
+            format!(
+                "↑ {} ↓ {}",
+                compact_bytes_short(up_bps),
+                compact_bytes_short(down_bps)
+            )
+        } else {
+            speed(down_bps.saturating_add(up_bps).saturating_add(other_bps))
+        }
+    } else {
+        format_frames_total(total_frames, lang)
+    }
+}
+
+/// Canonical short uppercase protocol tag (max 4 chars) for compact topology badges.
+pub(crate) fn short_protocol_tag(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "IP".to_owned();
+    }
+    let upper = trimmed.to_ascii_uppercase();
+    match upper.as_str() {
+        "HTTPS" | "TLS" | "SSL" => "TLS".to_owned(),
+        "QUIC" | "HTTP3" | "H3" => "QUIC".to_owned(),
+        "ICMPV6" => "ICMP".to_owned(),
+        _ => upper.chars().take(4).collect(),
+    }
+}
+
+/// Unified protocol badge classification shared by macOS AppKit and Windows Win32 monitors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProtocolKind {
+    Tls,
+    Quic,
+    Tcp,
+    Dns,
+    Udp,
+    Icmp,
+    Other,
+}
+
+impl ProtocolKind {
+    pub(crate) fn from_tag(tag: &str) -> Self {
+        match tag.to_ascii_uppercase().as_str() {
+            "TLS" | "HTTPS" | "SSL" => Self::Tls,
+            "QUIC" | "HTTP3" | "H3" => Self::Quic,
+            "TCP" | "HTTP" | "SSH" => Self::Tcp,
+            "DNS" | "MDNS" => Self::Dns,
+            "UDP" => Self::Udp,
+            "ICMP" | "ICMPV6" => Self::Icmp,
+            _ => Self::Other,
+        }
+    }
+
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn badge_hex(self) -> u32 {
+        match self {
+            Self::Tls => 0x5b64ef,
+            Self::Quic => 0x058c93,
+            Self::Tcp => 0x087bff,
+            Self::Dns => 0x117849,
+            Self::Udp => 0x7b5cd6,
+            Self::Icmp => 0xdb521e,
+            Self::Other => 0x616d80,
+        }
+    }
+}
+
+pub(crate) fn is_unattributed_app(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed.is_empty() || trimmed == "其他进程"
+}
+
+pub(crate) fn display_app_label(raw: &str, lang: Language) -> String {
+    let trimmed = raw.trim();
+    if trimmed == "其他进程" {
+        return t(lang, "Unattributed", "未归属").to_owned();
+    }
+    let friendly = friendly_process_name(trimmed);
+    if friendly.trim().is_empty() {
+        t(lang, "Unknown Process", "未知进程").to_owned()
+    } else {
+        friendly
+    }
+}
+
+pub(crate) fn display_peer_label(peer: &MiniPeerNode, lang: Language) -> String {
+    if !peer.display_label.trim().is_empty() {
+        peer.display_label.clone()
+    } else if !peer.label.trim().is_empty() {
+        peer.label.clone()
+    } else {
+        peer.top_app
+            .as_deref()
+            .map(friendly_process_name)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| t(lang, "Remote Peer", "远端节点").to_owned())
+    }
+}
+
+pub(crate) fn is_error_alert(alert: &RecentAlert) -> bool {
+    alert.severity >= 2
+}
+
+/// Return up to `MAX_ALERT_ROWS` recent alerts ordered newest-first regardless
+/// of whether the underlying ring arrived in chronological or reverse order.
+pub(crate) fn ordered_recent_alerts(alerts: &[RecentAlert]) -> Vec<&RecentAlert> {
+    let chronological = alerts.len() > 1
+        && alerts.first().is_some_and(|first| {
+            alerts
+                .last()
+                .is_some_and(|last| first.time_ns > 0 && last.time_ns > first.time_ns)
+        });
+    if chronological {
+        alerts.iter().rev().take(MAX_ALERT_ROWS).collect()
+    } else {
+        alerts.iter().take(MAX_ALERT_ROWS).collect()
+    }
+}
+
+/// Ensure alert summaries never leak raw Chinese text when the UI language is English.
+pub(crate) fn localized_alert_summary(alert: &RecentAlert, lang: Language) -> String {
+    if lang.is_en() && !alert.summary.is_ascii() {
+        match alert.kind {
+            AlertKind::TcpRst => "TCP RST",
+            AlertKind::TcpZeroWindow => "Zero window",
+            AlertKind::IcmpError => "ICMP error",
+            AlertKind::DnsError => "DNS error",
+            AlertKind::TlsAlert => "TLS alert",
+        }
+        .to_owned()
+    } else {
+        alert.summary.clone()
+    }
+}
+
+/// Shared severity predicate determining when the health footer expands its error breakdown.
+pub(crate) fn health_is_severe(details: &TelemetrySnapshot, dropped: u64) -> bool {
+    details.total_error_frames > 0
+        || details.severe_errors.total() > 0
+        || dropped > 0
+        || details.recent_alerts.iter().any(is_error_alert)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn format_health_headline(
+    details: &TelemetrySnapshot,
+    dropped: u64,
+    severe: bool,
+    lang: Language,
+) -> String {
+    let e = &details.errors;
+    let labels = [
+        (e.tcp_rst, t(lang, "resets", "次连接重置")),
+        (e.tcp_zero_win, t(lang, "zero windows", "次零窗口")),
+        (e.icmp_err, t(lang, "ICMP errors", "次 ICMP 异常")),
+        (e.dns_err, t(lang, "DNS errors", "次 DNS 异常")),
+        (e.tls_alert, t(lang, "TLS alerts", "次 TLS 告警")),
+        (dropped, t(lang, "drops", "次丢包")),
+    ];
+    let total = e
+        .total()
+        .max(
+            details
+                .total_warn_frames
+                .saturating_add(details.total_error_frames),
+        )
+        .saturating_add(dropped)
+        .max(1);
+    let label = labels
+        .into_iter()
+        .find(|&(n, _)| n == total)
+        .map(|(_, s)| s)
+        .unwrap_or(t(lang, "alerts", "条告警"));
+    let severity = if severe {
+        t(lang, "Error", "异常")
+    } else {
+        t(lang, "Warning", "注意")
+    };
+    format!("{severity} · {total} {label}")
+}
+
+/// Format a timeline hover scrub readout and optional anomaly/bookmark badge.
+pub(crate) fn format_scrub_readout_localized(
+    lang: Language,
+    bin: &TimelineBin,
+    age_secs: usize,
+    now_label: &str,
+) -> (String, Option<(String, bool)>) {
+    let prefix = if age_secs == 0 {
+        now_label.to_owned()
+    } else {
+        format!("-{age_secs}s")
+    };
+    let main = if bin.down_bps == 0 && bin.up_bps == 0 && bin.other_bps > 0 {
+        format!("{prefix} · {} · {} pps", speed(bin.other_bps), bin.pps)
+    } else if bin.other_bps > 0 {
+        format!(
+            "{prefix} · ↑ {} · ↓ {} · {} {} · {} pps",
+            speed(bin.up_bps),
+            speed(bin.down_bps),
+            t(lang, "Other", "其他"),
+            speed(bin.other_bps),
+            bin.pps
+        )
+    } else {
+        format!(
+            "{prefix} · ↑ {} · ↓ {} · {} pps",
+            speed(bin.up_bps),
+            speed(bin.down_bps),
+            bin.pps
+        )
+    };
+    let badge = if bin.errors > 0 {
+        Some((
+            if lang.is_en() {
+                format!("{} err", bin.errors)
+            } else {
+                format!("{} 异常", bin.errors)
+            },
+            true,
+        ))
+    } else if bin.warnings > 0 {
+        Some((
+            if lang.is_en() {
+                format!("{} warn", bin.warnings)
+            } else {
+                format!("{} 警告", bin.warnings)
+            },
+            false,
+        ))
+    } else if bin.marked {
+        Some((t(lang, "◆ Marked", "◆ 已标记").to_owned(), false))
+    } else {
+        None
+    };
+    (main, badge)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CubicSegment {
+    pub cp1: (f64, f64),
+    pub cp2: (f64, f64),
+    pub end: (f64, f64),
+}
+
+/// Fritsch-Carlson monotone cubic Bezier segments so throughput curves stay
+/// smooth without ever overshooting above peak or dipping below the baseline.
+pub(crate) fn monotone_cubic_segments(
+    pts: &[(f64, f64)],
+    min_y: f64,
+    max_y: f64,
+) -> Vec<CubicSegment> {
+    if pts.len() < 2 {
+        return Vec::new();
+    }
+    let n = pts.len();
+    let mut secants = Vec::with_capacity(n - 1);
+    for i in 0..n - 1 {
+        let dx = (pts[i + 1].0 - pts[i].0).max(1e-6);
+        secants.push((pts[i + 1].1 - pts[i].1) / dx);
+    }
+    let mut tangents = vec![0.0; n];
+    tangents[0] = secants[0];
+    tangents[n - 1] = secants[n - 2];
+    for i in 1..n - 1 {
+        let d0 = secants[i - 1];
+        let d1 = secants[i];
+        if d0 * d1 <= 0.0 {
+            tangents[i] = 0.0;
+        } else {
+            tangents[i] = 2.0 / (1.0 / d0 + 1.0 / d1);
+        }
+    }
+    for i in 0..n - 1 {
+        let d = secants[i];
+        if d.abs() < 1e-9 {
+            tangents[i] = 0.0;
+            tangents[i + 1] = 0.0;
+        } else {
+            let a = tangents[i] / d;
+            let b = tangents[i + 1] / d;
+            let mag = (a * a + b * b).sqrt();
+            if mag > 3.0 {
+                let scale = 3.0 / mag;
+                tangents[i] = scale * a * d;
+                tangents[i + 1] = scale * b * d;
+            }
+        }
+    }
+    let mut segs = Vec::with_capacity(n - 1);
+    for i in 0..n - 1 {
+        let (x0, y0) = pts[i];
+        let (x1, y1) = pts[i + 1];
+        let dx = x1 - x0;
+        let cp1_y = (y0 + tangents[i] * dx / 3.0).clamp(min_y, max_y);
+        let cp2_y = (y1 - tangents[i + 1] * dx / 3.0).clamp(min_y, max_y);
+        segs.push(CubicSegment {
+            cp1: (x0 + dx / 3.0, cp1_y),
+            cp2: (x1 - dx / 3.0, cp2_y),
+            end: (x1, y1),
+        });
+    }
+    segs
 }
 
 pub(crate) const LOG_BPS_FLOOR: f64 = 256.0;
@@ -266,7 +629,7 @@ pub(crate) fn compact_bytes_short(bytes: u64) -> String {
 }
 
 pub(crate) fn format_cumulative_totals_localized(
-    lang: crate::i18n::Language,
+    lang: Language,
     down_total: u64,
     up_total: u64,
     other_total: u64,
@@ -275,11 +638,7 @@ pub(crate) fn format_cumulative_totals_localized(
     let down_cum_text = if has_total_split {
         format_bytes(down_total)
     } else {
-        format!(
-            "{} {}",
-            crate::i18n::t(lang, "Other", "其他"),
-            format_bytes(other_total)
-        )
+        format!("{} {}", t(lang, "Other", "其他"), format_bytes(other_total))
     };
     let up_cum_text = if has_total_split {
         format_bytes(up_total)
@@ -300,7 +659,7 @@ pub(crate) fn directional_rates(up: u64, down: u64, other: u64) -> (String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::i18n::Language;
+    use crate::live_telemetry::{next_watch_color_idx, ErrorCounts};
 
     #[test]
     fn rate_and_total_have_distinct_units_and_decimal_thresholds() {
@@ -311,6 +670,11 @@ mod tests {
         assert_eq!(format_bytes(1_000), "1.0 KB");
         assert_eq!(compact_bytes_short(1_000), "1K");
         assert_eq!(compact_bytes_short(40), "40B");
+        assert_eq!(format_elapsed(3661), "01:01:01");
+        assert_eq!(format_rate_pps(42.0, Language::En), "42 pkt/s");
+        assert_eq!(format_rate_pps(42.0, Language::ZhCn), "42 包/秒");
+        assert_eq!(format_frames_total(1234, Language::En), "1,234 frames");
+        assert_eq!(format_frames_total(1234, Language::ZhCn), "1,234 帧");
     }
 
     #[test]
@@ -339,6 +703,98 @@ mod tests {
             let ticks = log_grid_ticks(ceiling, packets);
             assert_eq!(ticks[0].0, 1.);
             assert!(ticks[1].0 > 0. && ticks[1].0 < 1.);
+        }
+    }
+
+    #[test]
+    fn protocol_tags_watch_colors_and_alerts_stay_aligned_across_platforms() {
+        assert_eq!(short_protocol_tag(""), "IP");
+        assert_eq!(short_protocol_tag("https"), "TLS");
+        assert_eq!(short_protocol_tag("http3"), "QUIC");
+        assert_eq!(short_protocol_tag("ICMPv6"), "ICMP");
+        assert_eq!(ProtocolKind::from_tag("TLS"), ProtocolKind::Tls);
+        assert_eq!(ProtocolKind::from_tag("ICMP"), ProtocolKind::Icmp);
+        assert_ne!(ProtocolKind::Tls.badge_hex(), ProtocolKind::Icmp.badge_hex());
+        assert_eq!(TRACK_COLOR_HEX.len(), MAX_STATUS_WATCHES);
+        assert_eq!(next_watch_color_idx([0, 1, 3]), 2);
+        assert_eq!(next_watch_color_idx([0, 1, 2, 3, 4, 5]), 0);
+        assert!(is_unattributed_app("其他进程"));
+        assert!(!is_unattributed_app("Browser"));
+        assert_eq!(display_app_label("其他进程", Language::En), "Unattributed");
+        assert_eq!(display_app_label("", Language::ZhCn), "未知进程");
+        let peer = MiniPeerNode {
+            label: "192.0.2.1:443".into(),
+            ..Default::default()
+        };
+        assert_eq!(display_peer_label(&peer, Language::En), "192.0.2.1:443");
+        let bin = TimelineBin {
+            up_bps: 12_000,
+            down_bps: 48_000,
+            pps: 84,
+            errors: 2,
+            ..Default::default()
+        };
+        let (scrub, badge) = format_scrub_readout_localized(Language::ZhCn, &bin, 14, "现在");
+        assert_eq!(scrub, "-14s · ↑ 12 KB/s · ↓ 48 KB/s · 84 pps");
+        assert_eq!(badge, Some(("2 异常".to_owned(), true)));
+
+        let a1 = RecentAlert {
+            kind: AlertKind::TlsAlert,
+            severity: 2,
+            summary: "TLS 告警".into(),
+            endpoint: "192.0.2.1:443".into(),
+            app: None,
+            count: 1,
+            time_ns: 100,
+        };
+        let a2 = RecentAlert {
+            kind: AlertKind::TcpRst,
+            severity: 1,
+            summary: "TCP RST 连接重置".into(),
+            endpoint: "192.0.2.2:80".into(),
+            app: None,
+            count: 2,
+            time_ns: 200,
+        };
+        let alerts = [a1.clone(), a2.clone()];
+        let ordered = ordered_recent_alerts(&alerts);
+        assert_eq!(ordered[0].time_ns, 200);
+        assert_eq!(localized_alert_summary(&a1, Language::En), "TLS alert");
+        assert_eq!(localized_alert_summary(&a1, Language::ZhCn), "TLS 告警");
+        assert_eq!(localized_alert_summary(&a2, Language::En), "TCP RST");
+
+        let details = TelemetrySnapshot {
+            errors: ErrorCounts {
+                tcp_rst: 3,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!health_is_severe(&details, 0));
+        assert!(health_is_severe(&details, 1));
+        assert_eq!(
+            format_health_headline(&details, 0, false, Language::En),
+            "Warning · 3 resets"
+        );
+        assert_eq!(
+            format_watch_rate_localized(Language::En, true, 4_000, 18_000, 0, 10),
+            "↑ 4K ↓ 18K"
+        );
+        assert_eq!(
+            format_watch_rate_localized(Language::ZhCn, false, 0, 0, 0, 42),
+            "42 帧"
+        );
+    }
+
+    #[test]
+    fn monotone_cubic_segments_never_overshoot_bounds() {
+        let pts = [(0.0, 100.0), (10.0, 100.0), (20.0, 10.0), (30.0, 100.0)];
+        let segs = monotone_cubic_segments(&pts, 10.0, 100.0);
+        assert_eq!(segs.len(), 3);
+        for seg in segs {
+            assert!((10.0..=100.0).contains(&seg.cp1.1));
+            assert!((10.0..=100.0).contains(&seg.cp2.1));
+            assert!((10.0..=100.0).contains(&seg.end.1));
         }
     }
 }

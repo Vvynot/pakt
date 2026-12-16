@@ -4,10 +4,11 @@
 //! every invariant is unit-tested without a GUI session.
 use super::Delegate;
 use super::super::{worker::Recorder, Phase};
-use crate::live_telemetry::display::*;
+use crate::live_telemetry::display::{self, *};
 use crate::live_telemetry::{
     friendly_process_name, ErrorCounts, MiniAppNode, MiniLink, MiniPeerNode, RecentAlert,
-    TelemetrySnapshot, TimelineBin, WatchLiveSample,
+    TelemetrySnapshot, TimelineBin, WatchLiveSample, MAX_ALERT_ROWS, MAX_STATUS_WATCHES,
+    MAX_TIMELINE_SLOTS, MAX_TOPO_NODES, WATCH_SPARK_SLOTS,
 };
 use objc2::{
     define_class, msg_send,
@@ -79,11 +80,7 @@ const KPI_ERR_HEIGHT: f64 = 28.0;
 const ALERT_ROW_HEIGHT: f64 = 20.0;
 const PILL_GAP: f64 = 6.0;
 const KPI_GAP: f64 = 5.0;
-const MAX_TIMELINE_SLOTS: usize = 60;
-const MAX_SPARK_SLOTS: usize = 30;
-const MAX_STATUS_WATCHES: usize = 6;
-const MAX_TOPO_NODES: usize = 3;
-const MAX_ALERT_ROWS: usize = 2;
+const MAX_SPARK_SLOTS: usize = WATCH_SPARK_SLOTS;
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct RectF {
     pub x: f64,
@@ -166,29 +163,16 @@ impl TimelinePoint {
             .saturating_add(self.up_bps)
             .saturating_add(self.other_bps)
     }
-}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ProtocolKind {
-    Tls,
-    Quic,
-    Tcp,
-    Dns,
-    Udp,
-    Icmp,
-    Other,
-}
-
-impl ProtocolKind {
-    fn from_tag(tag: &str) -> Self {
-        match tag.to_ascii_uppercase().as_str() {
-            "TLS" | "HTTPS" | "SSL" => Self::Tls,
-            "QUIC" | "HTTP3" | "H3" => Self::Quic,
-            "TCP" | "HTTP" | "SSH" => Self::Tcp,
-            "DNS" | "MDNS" => Self::Dns,
-            "UDP" => Self::Udp,
-            "ICMP" | "ICMPV6" => Self::Icmp,
-            _ => Self::Other,
+    fn as_bin(&self) -> TimelineBin {
+        TimelineBin {
+            down_bps: self.down_bps,
+            up_bps: self.up_bps,
+            other_bps: self.other_bps,
+            pps: self.pps,
+            errors: self.errors,
+            warnings: self.warnings,
+            marked: self.marked,
         }
     }
 }
@@ -242,21 +226,14 @@ impl WatchRowView {
     }
 
     pub(super) fn rate_text_localized(&self, lang: crate::i18n::Language, is_live: bool) -> String {
-        if is_live {
-            if self.up_bps > 0 && self.down_bps > 0 {
-                format!(
-                    "↑ {} ↓ {}",
-                    compact_bytes_short(self.up_bps),
-                    compact_bytes_short(self.down_bps)
-                )
-            } else {
-                speed(self.total_bps())
-            }
-        } else if lang.is_en() {
-            format!("{} frames", format_count(self.total_frames))
-        } else {
-            format!("{} 帧", format_count(self.total_frames))
-        }
+        format_watch_rate_localized(
+            lang,
+            is_live,
+            self.up_bps,
+            self.down_bps,
+            self.other_bps,
+            self.total_frames,
+        )
     }
 }
 
@@ -428,24 +405,6 @@ fn current_wall_ns() -> u64 {
         .unwrap_or(0)
 }
 
-fn short_protocol_tag(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return "IP".to_owned();
-    }
-    let upper = trimmed.to_ascii_uppercase();
-    match upper.as_str() {
-        "HTTPS" | "TLS" | "SSL" => "TLS".to_owned(),
-        "QUIC" | "HTTP3" | "H3" => "QUIC".to_owned(),
-        "ICMPV6" => "ICMP".to_owned(),
-        _ => upper.chars().take(4).collect(),
-    }
-}
-
-fn is_error_alert(alert: &RecentAlert) -> bool {
-    alert.severity >= 2
-}
-
 #[cfg(test)]
 fn format_relative_age(alert_time_ns: u64, now_ns: u64) -> String {
     format_relative_age_localized(crate::i18n::Language::ZhCn, alert_time_ns, now_ns)
@@ -513,14 +472,9 @@ fn build_topo_views_localized(
                 .map(|l| l.bytes)
                 .sum();
             let link_err = links.iter().any(|l| l.app_idx == i && l.has_error);
-            let friendly = friendly_process_name(&app.name);
             TopoAppView {
                 raw_name: app.name.clone(),
-                name: if friendly.trim().is_empty() {
-                    crate::i18n::t(lang, "Unknown Process", "未知进程").to_owned()
-                } else {
-                    friendly
-                },
+                name: display_app_label(&app.name, lang),
                 bytes: if app.bytes > 0 { app.bytes } else { link_bytes },
                 has_error: app.errors > 0 || link_err,
             }
@@ -540,17 +494,7 @@ fn build_topo_views_localized(
             let link_err = links.iter().any(|l| l.peer_idx == j && l.has_error);
             let protocol_tag = short_protocol_tag(&peer.protocol);
             let protocol_kind = ProtocolKind::from_tag(&protocol_tag);
-            let label = if !peer.display_label.trim().is_empty() {
-                peer.display_label.clone()
-            } else if !peer.label.trim().is_empty() {
-                peer.label.clone()
-            } else {
-                peer.top_app
-                    .as_deref()
-                    .map(friendly_process_name)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| crate::i18n::t(lang, "Remote Peer", "远端节点").to_owned())
-            };
+            let label = display_peer_label(peer, lang);
             TopoPeerView {
                 raw_label: peer.label.clone(),
                 label,
@@ -587,18 +531,7 @@ fn build_alert_feed(
     alerts: &[RecentAlert],
     now_ns: u64,
 ) -> Vec<AlertFeedRow> {
-    let chronological = alerts.len() > 1
-        && alerts.first().is_some_and(|first| {
-            alerts
-                .last()
-                .is_some_and(|last| first.time_ns > 0 && last.time_ns > first.time_ns)
-        });
-    let ordered: Vec<&RecentAlert> = if chronological {
-        alerts.iter().rev().take(MAX_ALERT_ROWS).collect()
-    } else {
-        alerts.iter().take(MAX_ALERT_ROWS).collect()
-    };
-    ordered
+    ordered_recent_alerts(alerts)
         .into_iter()
         .map(|a| {
             let friendly_app = a
@@ -613,7 +546,7 @@ fn build_alert_feed(
             };
             AlertFeedRow {
                 is_error: is_error_alert(a),
-                summary: a.summary.clone(),
+                summary: localized_alert_summary(a, lang),
                 app,
                 endpoint,
                 count: a.count.max(1),
@@ -864,10 +797,8 @@ impl DashboardModel {
         let error_kpis =
             ErrorKpiSummary::from_counts(&telemetry.errors, &telemetry.severe_errors, dropped);
         let recent_alerts = build_alert_feed(lang, &telemetry.recent_alerts, now_ns);
-        let has_any_error = telemetry.total_error_frames > 0
-            || telemetry.severe_errors.total() > 0
-            || dropped > 0
-            || recent_alerts.iter().any(|a| a.is_error);
+        let has_any_error =
+            health_is_severe(&telemetry, dropped) || recent_alerts.iter().any(|a| a.is_error);
         let alert_warn_sum: u64 = recent_alerts
             .iter()
             .filter(|a| !a.is_error)
@@ -1625,13 +1556,6 @@ impl Layout {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct CubicSegment {
-    cp1: (f64, f64),
-    cp2: (f64, f64),
-    end: (f64, f64),
-}
-
 fn timeline_slot_x(index: usize, sample_len: usize, plot: RectF) -> f64 {
     let visible = sample_len.min(MAX_TIMELINE_SLOTS);
     if visible <= 1 {
@@ -1730,69 +1654,9 @@ fn series_y_for_value(val: u64, ceiling: u64, floor: f64, plot: RectF) -> f64 {
     plot_y_for_norm(log_y_norm(val, ceiling, floor), plot)
 }
 
-/// Fritsch-Carlson monotone cubic Bezier segments so throughput curves stay
-/// smooth without ever overshooting above peak or dipping below the baseline.
-fn monotone_cubic_segments(pts: &[(f64, f64)], min_y: f64, max_y: f64) -> Vec<CubicSegment> {
-    if pts.len() < 2 {
-        return Vec::new();
-    }
-    let n = pts.len();
-    let mut secants = Vec::with_capacity(n - 1);
-    for i in 0..n - 1 {
-        let dx = (pts[i + 1].0 - pts[i].0).max(1e-6);
-        secants.push((pts[i + 1].1 - pts[i].1) / dx);
-    }
-    let mut tangents = vec![0.0; n];
-    tangents[0] = secants[0];
-    tangents[n - 1] = secants[n - 2];
-    for i in 1..n - 1 {
-        let d0 = secants[i - 1];
-        let d1 = secants[i];
-        if d0 * d1 <= 0.0 {
-            tangents[i] = 0.0;
-        } else {
-            tangents[i] = 2.0 / (1.0 / d0 + 1.0 / d1);
-        }
-    }
-    for i in 0..n - 1 {
-        let d = secants[i];
-        if d.abs() < 1e-9 {
-            tangents[i] = 0.0;
-            tangents[i + 1] = 0.0;
-        } else {
-            let a = tangents[i] / d;
-            let b = tangents[i + 1] / d;
-            let mag = (a * a + b * b).sqrt();
-            if mag > 3.0 {
-                let scale = 3.0 / mag;
-                tangents[i] = scale * a * d;
-                tangents[i + 1] = scale * b * d;
-            }
-        }
-    }
-    let mut segs = Vec::with_capacity(n - 1);
-    for i in 0..n - 1 {
-        let (x0, y0) = pts[i];
-        let (x1, y1) = pts[i + 1];
-        let dx = x1 - x0;
-        let cp1_y = (y0 + tangents[i] * dx / 3.0).clamp(min_y, max_y);
-        let cp2_y = (y1 - tangents[i + 1] * dx / 3.0).clamp(min_y, max_y);
-        segs.push(CubicSegment {
-            cp1: (x0 + dx / 3.0, cp1_y),
-            cp2: (x1 - dx / 3.0, cp2_y),
-            end: (x1, y1),
-        });
-    }
-    segs
-}
-
-fn format_elapsed(secs: u64) -> String {
-    format!("{:02}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
-}
-
 #[cfg(test)]
 fn format_cumulative_totals(down_total: u64, up_total: u64, other_total: u64) -> (String, String) {
-    format_cumulative_totals_localized(
+    display::format_cumulative_totals_localized(
         crate::i18n::Language::ZhCn,
         down_total,
         up_total,
@@ -1813,48 +1677,8 @@ pub(super) fn format_scrub_readout_localized(
     bin: &TimelinePoint,
     age_secs: usize,
 ) -> (String, Option<(String, bool)>) {
-    let prefix = if age_secs == 0 {
-        crate::i18n::t(lang, "Now", "现在").to_owned()
-    } else {
-        format!("-{age_secs}s")
-    };
-    let main = if bin.down_bps == 0 && bin.up_bps == 0 && bin.other_bps > 0 {
-        format!("{prefix} · {} · {} pps", speed(bin.other_bps), bin.pps)
-    } else {
-        format!(
-            "{prefix} · ↑ {} · ↓ {} · {} pps",
-            speed(bin.up_bps),
-            speed(bin.down_bps),
-            bin.pps
-        )
-    };
-    let badge = if bin.errors > 0 {
-        Some((
-            if lang.is_en() {
-                format!("{} err", bin.errors)
-            } else {
-                format!("{} 异常", bin.errors)
-            },
-            true,
-        ))
-    } else if bin.warnings > 0 {
-        Some((
-            if lang.is_en() {
-                format!("{} warn", bin.warnings)
-            } else {
-                format!("{} 警告", bin.warnings)
-            },
-            false,
-        ))
-    } else if bin.marked {
-        Some((
-            crate::i18n::t(lang, "◆ Marked", "◆ 已标记").to_owned(),
-            false,
-        ))
-    } else {
-        None
-    };
-    (main, badge)
+    let now_label = crate::i18n::t(lang, "Now", "现在");
+    display::format_scrub_readout_localized(lang, &bin.as_bin(), age_secs, now_label)
 }
 
 #[derive(Clone, Copy)]

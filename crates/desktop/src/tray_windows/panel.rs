@@ -6,13 +6,18 @@ use super::{
         Align::{Center, Left, Right},
         Canvas, Ink, Rect,
     },
-    format_frames_total, format_rate_pps,
-    monitor::{sum, Command, TrayTelemetry, SECONDS},
+    monitor::{Command, TrayTelemetry, SECONDS},
     PixelRect, TrayAction,
 };
 use crate::i18n::{t, Language};
-use crate::live_telemetry::display::{directional_rates, format_bytes as bytes, speed};
-use crate::live_telemetry::{friendly_process_name, TimelineBin, MAX_STATUS_WATCHES};
+use crate::live_telemetry::display::{
+    directional_rates, format_bytes as bytes, format_elapsed, format_frames_total, format_rate_pps,
+    health_is_severe, speed,
+};
+use crate::live_telemetry::{
+    friendly_process_name, TimelineBin, MAX_ALERT_ROWS, MAX_STATUS_WATCHES, MAX_TOPO_NODES,
+    WATCH_SPARK_SLOTS,
+};
 use tiny_skia::{PathBuilder, Pixmap};
 
 mod history;
@@ -78,12 +83,8 @@ impl Panel {
 
     fn health_height(t: &TrayTelemetry) -> i32 {
         let d = &t.readout.details;
-        if d.total_error_frames > 0
-            || d.severe_errors.total() > 0
-            || t.readout.dropped > 0
-            || d.recent_alerts.iter().any(|a| a.severity >= 2)
-        {
-            64 + 20 * d.recent_alerts.len().min(2) as i32
+        if health_is_severe(d, t.readout.dropped) {
+            64 + 20 * d.recent_alerts.len().min(MAX_ALERT_ROWS) as i32
         } else {
             30
         }
@@ -249,10 +250,6 @@ struct Dashboard<'a> {
     lang: Language,
 }
 
-fn clock(s: u64) -> String {
-    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-}
-
 fn current(t: &TrayTelemetry) -> TimelineBin {
     if t.capturing {
         t.readout.history.back().copied().unwrap_or_default()
@@ -269,13 +266,13 @@ fn summary(tlm: &TrayTelemetry, lang: Language) -> String {
     let mut text = format!(
         "Pakt · {} · {}\n↑ {} ({})   ↓ {} ({})\n{} {} · {} · {} {}\n{} · {} · {} {} · {} {}",
         tlm.interface,
-        clock(data.seconds),
+        format_elapsed(data.seconds),
         up,
         bytes(data.up),
         down,
         bytes(data.down),
         t(lang, "Total", "总速率"),
-        speed(sum(&now)),
+        speed(now.total_bps()),
         format_rate_pps(now.pps as f64, lang),
         t(lang, "Peak", "峰值"),
         speed(data.peak),
@@ -374,7 +371,7 @@ impl Dashboard<'_> {
             .rect([232., 16., 56., 20.], 6., 0xdcdde0, 0xdcdde0);
         self.canvas.text(
             [233., 16., 54., 20.],
-            &clock(tel.readout.seconds),
+            &format_elapsed(tel.readout.seconds),
             10.6,
             true,
             MUTED,

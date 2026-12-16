@@ -199,10 +199,19 @@ impl SharedAnalyzer {
                 workbench_integration::invalidate(ctx, generation);
             }
             Command::PinApp(name) => {
-                local.pin_from_monitor(ctx, crate::live_telemetry::app_watch(&name, 0));
+                let color = crate::live_telemetry::next_watch_color_idx(
+                    local.compiled_status_watches().iter().map(|w| w.color_idx),
+                );
+                local.pin_from_monitor(ctx, crate::live_telemetry::app_watch(&name, color));
             }
             Command::PinPeer { label, display } => {
-                local.pin_from_monitor(ctx, crate::live_telemetry::peer_watch(&label, &display, 0));
+                let color = crate::live_telemetry::next_watch_color_idx(
+                    local.compiled_status_watches().iter().map(|w| w.color_idx),
+                );
+                local.pin_from_monitor(
+                    ctx,
+                    crate::live_telemetry::peer_watch(&label, &display, color),
+                );
             }
         }
         self.windows_tray_cache.sampled = None;

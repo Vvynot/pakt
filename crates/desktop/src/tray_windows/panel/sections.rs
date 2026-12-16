@@ -1,10 +1,11 @@
 use super::*;
 use crate::live_telemetry::display::{
-    compact_bytes_short as compact, log_bps_ceiling, log_y_norm, LOG_BPS_FLOOR,
+    compact_bytes_short as compact, display_app_label, display_peer_label, format_health_headline,
+    format_watch_rate_localized, is_error_alert, is_unattributed_app, localized_alert_summary,
+    log_bps_ceiling, log_y_norm, ordered_recent_alerts, short_protocol_tag, ProtocolKind,
+    LOG_BPS_FLOOR, TRACK_COLOR_HEX,
 };
-use crate::live_telemetry::{TelemetrySnapshot, WatchLiveSample};
-
-const TRACK_COLORS: [Ink; 6] = [BLUE, GREEN, 0x8860cc, AMBER, 0xec558d, 0x258d9d];
+use crate::live_telemetry::WatchLiveSample;
 
 impl Dashboard<'_> {
     pub(super) fn watches(&mut self, y: f32, h: f32) {
@@ -53,7 +54,7 @@ impl Dashboard<'_> {
     }
 
     fn watch_row(&mut self, y: f32, w: &WatchLiveSample) {
-        let ink = TRACK_COLORS[w.color_idx as usize % TRACK_COLORS.len()];
+        let ink = TRACK_COLOR_HEX[w.color_idx as usize % TRACK_COLOR_HEX.len()];
         let row = [20., y + 1., 330., 28.];
         let hot = self.zone(row, self.action(Command::FocusWatch(w.id.clone())));
         if hot {
@@ -97,7 +98,7 @@ impl Dashboard<'_> {
             .iter()
             .enumerate()
             .map(|(i, b)| {
-                let pos = 30 - w.sparkline.len().min(30) + i;
+                let pos = WATCH_SPARK_SLOTS - w.sparkline.len().min(WATCH_SPARK_SLOTS) + i;
                 (
                     177. + pos as f32 * 2.9,
                     y + 23. - log_y_norm(*b, ceiling, LOG_BPS_FLOOR) as f32 * 16.,
@@ -105,17 +106,14 @@ impl Dashboard<'_> {
             })
             .collect::<Vec<_>>();
         self.canvas.line(&points, ink, 1.2);
-        let rate = if !self.t.capturing {
-            format_frames_total(w.total_frames, self.lang)
-        } else if w.up_bps > 0 && w.down_bps > 0 {
-            format!("↑{} ↓{}", compact(w.up_bps), compact(w.down_bps))
-        } else {
-            speed(
-                w.up_bps
-                    .saturating_add(w.down_bps)
-                    .saturating_add(w.other_bps),
-            )
-        };
+        let rate = format_watch_rate_localized(
+            self.lang,
+            self.t.capturing,
+            w.up_bps,
+            w.down_bps,
+            w.other_bps,
+            w.total_frames,
+        );
         self.canvas
             .text([262., y + 1., 85., 28.], &rate, 10., true, ink, Right);
         let remove = [353., y + 4., 22., 22.];
@@ -210,7 +208,7 @@ impl Dashboard<'_> {
             .unwrap_or(0)
             .max(1) as f32;
         for link in &details.links {
-            if link.app_idx >= 3 || link.peer_idx >= 3 {
+            if link.app_idx >= MAX_TOPO_NODES || link.peer_idx >= MAX_TOPO_NODES {
                 continue;
             }
             let (Some(app), Some(peer)) = (
@@ -245,17 +243,13 @@ impl Dashboard<'_> {
                     .stroke(&path, ink, 1.15 + 1.4 * (link.bytes as f32 / max).sqrt());
             }
         }
-        for (i, app) in details.top_apps.iter().take(3).enumerate() {
+        for (i, app) in details.top_apps.iter().take(MAX_TOPO_NODES).enumerate() {
             let top = row_top(i);
             let r = [24., top, 126., 22.];
-            let unknown = app.name == "其他进程" || app.name.is_empty();
+            let unknown = is_unattributed_app(&app.name);
             let hot =
                 !unknown && can_pin && self.zone(r, self.action(Command::PinApp(app.name.clone())));
-            let label = if unknown {
-                self.tr("Unattributed", "未归属").to_string()
-            } else {
-                friendly_process_name(&app.name)
-            };
+            let label = display_app_label(&app.name, self.lang);
             let volume = if hot {
                 self.tr("Pin", "钉选").to_string()
             } else {
@@ -273,7 +267,7 @@ impl Dashboard<'_> {
                 Right,
             );
         }
-        for (i, peer) in details.top_peers.iter().take(3).enumerate() {
+        for (i, peer) in details.top_peers.iter().take(MAX_TOPO_NODES).enumerate() {
             let top = row_top(i);
             let r = [212., top, 164., 22.];
             let hot = can_pin
@@ -285,18 +279,9 @@ impl Dashboard<'_> {
                     }),
                 );
             self.node(r, hot, peer.errors > 0);
-            let label = if peer.display_label.is_empty() {
-                &peer.label
-            } else {
-                &peer.display_label
-            };
-            let protocol = peer.protocol.to_ascii_uppercase();
-            let ink = match protocol.as_str() {
-                "ICMP" | "ICMPV6" => 0xdb521e,
-                "UDP" | "QUIC" => 0x058c93,
-                "DNS" => 0x117849,
-                _ => 0x5b64ef,
-            };
+            let label = display_peer_label(peer, self.lang);
+            let protocol = short_protocol_tag(&peer.protocol);
+            let ink = ProtocolKind::from_tag(&protocol).badge_hex();
             let bg = mix(CARD, ink, 12);
             self.canvas.rect([217., top + 4.5, 27., 13.], 3., bg, bg);
             self.canvas.text(
@@ -309,7 +294,7 @@ impl Dashboard<'_> {
             );
             self.canvas.text(
                 [248., top, 123., 22.],
-                label,
+                &label,
                 9.7,
                 false,
                 if hot { BLUE } else { TEXT },
@@ -347,7 +332,7 @@ impl Dashboard<'_> {
             MUTED
         };
         let title = if alert {
-            alert_text(&d.details, d.dropped, severe, self.lang)
+            format_health_headline(&d.details, d.dropped, severe, self.lang)
         } else if self.t.remote_connected {
             self.tr("Remote connected", "远端已连接").to_string()
         } else if self.t.capturing {
@@ -450,28 +435,20 @@ impl Dashboard<'_> {
                 Center,
             );
         }
-        for (i, a) in d.details.recent_alerts.iter().take(2).enumerate() {
+        for (i, a) in ordered_recent_alerts(&d.details.recent_alerts)
+            .into_iter()
+            .enumerate()
+        {
             let top = y + 30. + i as f32 * 20.;
-            let ink = if a.severity >= 2 { RED } else { AMBER };
-            let label = if self.lang.is_en() && !a.summary.is_ascii() {
-                use crate::live_telemetry::AlertKind::*;
-                match a.kind {
-                    TcpRst => "TCP RST",
-                    TcpZeroWindow => "Zero window",
-                    IcmpError => "ICMP error",
-                    DnsError => "DNS error",
-                    TlsAlert => "TLS alert",
-                }
-            } else {
-                &a.summary
-            };
+            let ink = if is_error_alert(a) { RED } else { AMBER };
+            let label = localized_alert_summary(a, self.lang);
             let endpoint = match a.app.as_deref().filter(|s| !s.is_empty()) {
                 Some(app) => format!("{}  {}", friendly_process_name(app), a.endpoint),
                 None => a.endpoint.clone(),
             };
             self.canvas.dot(26., top + 10., 2.5, ink);
             self.canvas
-                .text([34., top, 94., 20.], label, 9.5, true, ink, Left);
+                .text([34., top, 94., 20.], &label, 9.5, true, ink, Left);
             self.canvas
                 .text([132., top, 199., 20.], &endpoint, 9.2, false, TEXT, Left);
             self.canvas.text(
@@ -484,36 +461,4 @@ impl Dashboard<'_> {
             );
         }
     }
-}
-
-fn alert_text(details: &TelemetrySnapshot, dropped: u64, severe: bool, lang: Language) -> String {
-    let e = &details.errors;
-    let labels = [
-        (e.tcp_rst, t(lang, "resets", "次连接重置")),
-        (e.tcp_zero_win, t(lang, "zero windows", "次零窗口")),
-        (e.icmp_err, t(lang, "ICMP errors", "次 ICMP 异常")),
-        (e.dns_err, t(lang, "DNS errors", "次 DNS 异常")),
-        (e.tls_alert, t(lang, "TLS alerts", "次 TLS 告警")),
-        (dropped, t(lang, "drops", "次丢包")),
-    ];
-    let total = e
-        .total()
-        .max(
-            details
-                .total_warn_frames
-                .saturating_add(details.total_error_frames),
-        )
-        .saturating_add(dropped)
-        .max(1);
-    let label = labels
-        .into_iter()
-        .find(|&(n, _)| n == total)
-        .map(|(_, s)| s)
-        .unwrap_or(t(lang, "alerts", "条告警"));
-    let severity = if severe {
-        t(lang, "Error", "异常")
-    } else {
-        t(lang, "Warning", "注意")
-    };
-    format!("{severity} · {total} {label}")
 }
