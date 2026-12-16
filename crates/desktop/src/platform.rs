@@ -105,7 +105,7 @@ fn system_font_data(path: &std::path::Path, index: u32) -> Result<Option<egui::F
     Ok(Some(data))
 }
 
-fn load_system_font(path: impl AsRef<std::path::Path>, index: u32) -> Option<egui::FontData> {
+pub(crate) fn load_system_font(path: impl AsRef<std::path::Path>, index: u32) -> Option<egui::FontData> {
     let path = path.as_ref();
     #[cfg(unix)]
     if let Some(data) = system_font_data(path, index).ok()? {
@@ -129,7 +129,7 @@ fn load_system_font(path: impl AsRef<std::path::Path>, index: u32) -> Option<egu
 /// Deliberately excludes `simsunb.ttf` (SimSun-ExtB, CJK Extension B only), which is
 /// preinstalled on English Windows and would shadow fallback to bundled DroidSansFallbackFull.
 #[cfg(any(target_os = "windows", test))]
-const WINDOWS_CJK_FONT_CANDIDATES: &[(&str, u32)] = &[
+pub(crate) const WINDOWS_CJK_FONT_CANDIDATES: &[(&str, u32)] = &[
     ("msyh.ttc", 0),
     ("msyh.ttf", 0),
     ("msyhl.ttc", 0),
@@ -187,7 +187,7 @@ pub fn window_icon() -> Option<egui::IconData> {
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn windows_fonts_dir(windir: Option<std::ffi::OsString>) -> std::path::PathBuf {
+pub(crate) fn windows_fonts_dir(windir: Option<std::ffi::OsString>) -> std::path::PathBuf {
     let base = windir
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
@@ -481,8 +481,15 @@ pub(super) fn configure_fonts(
                 "../assets/source-serif-4/SourceSerif4-Regular.ttf"
             ))),
         );
-        let mut proportional = vec![crate::theme::NUMERALS.into()];
         let fonts_dir = windows_fonts_dir(std::env::var_os("WINDIR"));
+        // Keep the dedicated numeral face for data. Use the system UI face for
+        // control labels so the workbench and notification panel share metrics.
+        let mut proportional = Vec::new();
+        if let Some(face) = load_system_font(fonts_dir.join("segoeui.ttf"), 0) {
+            fonts.font_data.insert("windows-ui".into(), std::sync::Arc::new(face));
+            proportional.push("windows-ui".into());
+        }
+        proportional.push(crate::theme::NUMERALS.into());
         // Prefer Microsoft YaHei / DengXian (crisp ClearType on HiDPI) before legacy SimSun.
         // Windows language packs are optional. Do not ask the user to
         // install fonts, or leave native controls as rows of empty boxes.

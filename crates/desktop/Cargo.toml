@@ -25,7 +25,17 @@ parking_lot = "0.12"
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 rfd = "0.15"
+
+[target.'cfg(unix)'.dependencies]
 sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+# Software-render the notification panel on the tray thread without a second GPU context.
+ab_glyph = "0.2"
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 raw-window-handle = "0.6"

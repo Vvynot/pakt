@@ -68,9 +68,12 @@ Quick Start (English)
      Packets to inspect frames, click a frame for Packet Details & byte
      highlighting, and check Connections & Diagnostics for streams/alerts.
 3. System Tray & Settings
-   - Pakt stays in the bottom-right notification area by default:
-     left-click to reopen the workbench; right-click to Open, Stop Capture,
-     or Quit Pakt. Configure tray and idle-close behavior in Settings -> General.
+   - Click the Pakt icon in the notification area (including hidden icons)
+     for Quick Monitor. Double-click to open the workbench. Right-click for
+     settings, capture controls, or Quit.
+   - Switch between rates and packets in the last 60 seconds. Click an app
+     or peer to pin it. Click a pinned row to inspect it in the workbench.
+     Use the pin at the top to keep the panel open, or Esc to dismiss it.
 4. Local Live Capture
    - Pakt.exe launches elevated (UAC) automatically, so live local capture
      works out of the box without restarting as administrator.
@@ -97,8 +100,10 @@ Quick Start (English)
      Video Studio 并拖选高流量区间，切到「报文」查看帧与字段字节高亮，再切到
      「连接与诊断」查看流、异常与统计。
 3. 设置与系统托盘
-   - 默认常驻右下角系统托盘：左键单击打开工作台，右键菜单可选择「打开工作台」
-     「停止采集」「退出 Pakt」。可在「设置 → 通用」调整托盘与关闭窗口行为。
+   - 单击任务栏右下角的 Pakt 图标打开快捷监控面板，双击打开工作台。
+     如果看不到图标，请先展开隐藏图标。右键菜单里可以打开设置、控制采集或退出。
+   - 在最近 60 秒的曲线上切换速率和包数。单击拓扑里的应用或远端即可钉选，
+     单击钉选行在工作台查看详情。顶部图钉可保持面板打开，按 Esc 收起。
 4. 本机实时采集
    - Pakt.exe 启动时已通过 UAC 自动获取管理员权限，无需手动右键以管理员重启。
    - 在「设置 → 采集与存储」选择网卡（IPv4 方式仅含 IP 层；支持独立 Packet

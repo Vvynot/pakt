@@ -11,13 +11,22 @@ Detailed platform support matrix, tool positioning, and decoded protocol referen
 | **Offline `.pcap` / `.pcapng`** | Full support (unprivileged) | Full support (unprivileged) | Full support (unprivileged) |
 | **Live Capture Backend** | PKTAP (`/usr/sbin/tcpdump` supervisor) & read-only BPF (`/usr/libexec/authopen` + `libpcap`) | Independent per-session Packet Monitor (`PktMon`, L2 Ethernet) & Win32 `SOCK_RAW` / `SIO_RCVALL` (`LINKTYPE_RAW`) | `AF_PACKET` (`SOCK_RAW`) with receive-only `TPACKET_V3` ring buffer (`recvmsg` fallback) |
 | **Process Attribution** | Native PKTAP direct & effective process metadata | Async `iphlpapi` (`GetExtendedTcpTable` / `GetExtendedUdpTable`) resolver | Low-priority `/proc/net/{tcp,tcp6,udp,udp6}` & `/proc/<pid>/fd` resolver |
-| **Native OS Tray / Menu Bar** | AppKit Menu Bar monitor (`NSStatusItem` / `NSPopover`) + attached native `NSWindow` detail drawer | Win32 `NOTIFYICON_VERSION_4` system tray + native PerMonitorV2 Fluent Quick Monitor flyout (28-sample sparkline, Win11 DWM rounded shadow, UIPI-safe) | Native desktop workbench + `.desktop` launcher + headless `agent` & `cli` |
+| **Native OS Tray / Menu Bar** | AppKit Menu Bar monitor (`NSStatusItem` / `NSPopover`) + attached native `NSWindow` detail drawer | Win32 Quick Monitor with a 60-second timeline, pinned monitors, live topology, and diagnostics. Per-monitor DPI and native Windows 11 corners and shadow. | Native desktop workbench + `.desktop` launcher + headless `agent` & `cli` |
 | **Privilege Model** | GUI stays unprivileged; live capture prompts via `osascript` or `authopen` | Release `Pakt.exe` embeds `requireAdministrator` + UIPI drag/tray whitelist; `pakt-cli.exe` stays unprivileged | Scoped `CAP_NET_RAW` only (no `CAP_NET_ADMIN`, never forces promiscuous mode) |
 | **SQLite Runtime** | System `libsqlite3` | Statically bundled (`libsqlite3-sys`, zero external DLLs) | System `libsqlite3` |
 | **Third-Party Kernel Drivers** | **None** | **None** (zero Npcap / WinPcap) | **None** |
 | **Desktop UI Languages** | English (default) · 简体中文 | English (default) · 简体中文 | English (default) · 简体中文 |
 
 ---
+
+## Windows Quick Monitor
+
+Single-click the Pakt icon in the notification area, including the hidden-icons flyout. Double-click to open the workbench. Right-click for settings and capture controls.
+
+- **Timeline** shows up to 60 one-second samples. Upload and download sum the original lengths of outbound and inbound frames observed in each second. Both desktop monitors display 1,000 B/s as 1 KB/s. Switch between byte rates and packets per second. Hover over a point for its values. Traffic without direction evidence contributes to the total and appears as a separate series. Click the peak to reset it.
+- **Last 1m** opens the most recent minute in the workbench. **Mark** adds a bookmark at the live edge. The top pin keeps the panel open when it loses focus. Press Esc to close it.
+- **Topology** shows up to three applications and three peers. Click an application or peer to add a monitor. A peer with a port keeps both the address and port in its rule. Click a pinned row to inspect matching packets or use × to unpin. Up to six rules can be monitored.
+- **Clear** resets the monitor's alerts and keeps the recording. **Diagnose** opens the workbench. The diagnostics header reports frames examined within a snapshot of the current scope. Its denominator can differ from the growing live session total.
 
 ## How Pakt Compares
 

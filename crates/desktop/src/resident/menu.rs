@@ -1,6 +1,7 @@
 //! Status item and keyboard actions live only on AppKit's main thread.
 //! Commits wake the main queue. The timer covers maintenance and idle periods.
 use super::{default_true, transport, worker::Recorder, Command, MenuBarStyle, Phase, Snapshot};
+use crate::live_telemetry::display::speed;
 use objc2::{
     define_class, msg_send,
     rc::Retained,
@@ -316,24 +317,6 @@ pub(super) fn send_changed(
         p.tail_rows.clear();
     }
     *last = Some(next.clone());
-}
-
-pub(super) fn speed(v: u64) -> String {
-    match v {
-        0..=999 => format!("{v} B/s"),
-        1_000..=999_999 => format!("{:.0} KB/s", v as f64 / 1e3),
-        1_000_000..=999_999_999 => format!("{:.1} MB/s", v as f64 / 1e6),
-        _ => format!("{:.1} GB/s", v as f64 / 1e9),
-    }
-}
-
-pub(super) fn format_bytes(v: u64) -> String {
-    match v {
-        0..=999 => format!("{v} B"),
-        1_000..=999_999 => format!("{:.1} KB", v as f64 / 1e3),
-        1_000_000..=999_999_999 => format!("{:.1} MB", v as f64 / 1e6),
-        _ => format!("{:.2} GB", v as f64 / 1e9),
-    }
 }
 
 fn compact_rate(bps: u64) -> String {

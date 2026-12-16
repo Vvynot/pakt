@@ -48,6 +48,9 @@ mod remote_check;
 mod memory_probe;
 #[path="ui/bookmarks.rs"]
 mod bookmarks;
+#[cfg(windows)]
+#[path = "ui/windows_monitor.rs"]
+mod windows_monitor;
 #[cfg(target_os="macos")]
 #[path="ui/resident.rs"]
 mod resident_ui;
@@ -535,6 +538,8 @@ struct Analyzer {
     pending_selection_export: Option<SelectionExport>,
     selection_export_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     capture: platform::CaptureController,
+    #[cfg(windows)]
+    windows_monitor: Option<crate::tray_windows::SharedMonitor>,
     capture_session_started: bool,
     capture_ingest_failed: bool,
     capture_filter_dirty: bool,
@@ -2219,6 +2224,8 @@ impl Analyzer {
             pending_selection_export: None,
             selection_export_rx: None,
             capture: platform::CaptureController::default(),
+            #[cfg(windows)]
+            windows_monitor: None,
             capture_session_started: false,
             capture_ingest_failed: false,
         }
@@ -2751,6 +2758,10 @@ impl Analyzer {
             ViewedSource::File(path)=>bookmarks::open(path, &mut session),
             _=>Vec::new(),
         };
+        #[cfg(windows)]
+        if !matches!(source, ViewedSource::Capture(_)) {
+            self.windows_monitor = None;
+        }
         self.viewed_source = source;
         self.open_issue = None;
         self.file_issue = None;
@@ -3071,6 +3082,12 @@ impl Analyzer {
                 } else {
                     self.capture.start(true)
                 };
+                #[cfg(windows)]
+                if result.is_ok() {
+                    self.windows_monitor = Some(crate::tray_windows::Monitor::start(
+                        self.compiled_status_watches(),
+                    ));
+                }
                 self.status = match result {
                     Ok(status) => format!("{status}；当前显示原有数据。"),
                     Err(error) => format!("采集未启动：{error}；原有数据保留。"),
@@ -3515,6 +3532,9 @@ impl Analyzer {
             && self.analysis_report_export_pending()
         {
             return;
+        }
+        if self.can_sync_live_report() {
+            self.rebuild_filter();
         }
         let report = match self.freeze_analysis_report() {
             Ok(report) => report,
@@ -4476,6 +4496,8 @@ impl Analyzer {
                 observations,
             },
             CaptureBatch::Evidenced(frames) => PrepareCommand::Evidenced {
+                #[cfg(windows)]
+                monitor: self.windows_monitor.clone(),
                 sequence,
                 source,
                 frames,
@@ -4751,6 +4773,14 @@ impl Analyzer {
         };
         let lang = crate::theme::thread_language();
         if self.capture_session_started {
+            #[cfg(windows)]
+            if let Some(monitor) = &self.windows_monitor {
+                let kernel = match &kernel_dropped {
+                    protocol_analyzer_core::Knowledge::Known(n) => *n,
+                    protocol_analyzer_core::Knowledge::Unknown => 0,
+                };
+                monitor.lock().record_drops(kernel, queue_dropped);
+            }
             self.session.finish_live(
                 reason,
                 kernel_dropped,
@@ -16895,9 +16925,7 @@ struct SharedAnalyzer {
     #[cfg(windows)]
     windows_tray_lifecycle: crate::tray_windows::TrayLifecycle,
     #[cfg(windows)]
-    windows_tray_sampler: crate::tray_windows::TrayRateSampler,
-    #[cfg(windows)]
-    windows_tray_bytes: (u64, usize, u64),
+    windows_tray_cache: windows_monitor::Cache,
     #[cfg(target_os = "macos")]
     mac_startup_front_pending: bool,
     #[cfg(target_os = "macos")]
@@ -16972,9 +17000,7 @@ impl SharedAnalyzer {
             #[cfg(windows)]
             windows_tray_lifecycle: crate::tray_windows::TrayLifecycle::default(),
             #[cfg(windows)]
-            windows_tray_sampler: crate::tray_windows::TrayRateSampler::default(),
-            #[cfg(windows)]
-            windows_tray_bytes: (0, 0, 0),
+            windows_tray_cache: windows_monitor::Cache::default(),
             #[cfg(target_os = "macos")]
             mac_startup_front_pending,
             #[cfg(target_os = "macos")]
@@ -17520,51 +17546,6 @@ impl SharedAnalyzer {
     }
 
     #[cfg(windows)]
-    fn build_windows_tray_telemetry(
-        &mut self,
-        ctx: &egui::Context,
-        capture_active: bool,
-    ) -> crate::tray_windows::TrayTelemetry {
-        let generation = self.local.session_generation;
-        let packets = &self.local.session.packets;
-        if self.windows_tray_bytes.0 != generation || packets.len() < self.windows_tray_bytes.1 {
-            self.windows_tray_sampler.reset();
-            let total_bytes: u64 = packets.iter().map(|p| u64::from(p.original_len)).sum();
-            self.windows_tray_bytes = (generation, packets.len(), total_bytes);
-        } else if packets.len() > self.windows_tray_bytes.1 {
-            let added: u64 = packets[self.windows_tray_bytes.1..]
-                .iter()
-                .map(|p| u64::from(p.original_len))
-                .sum();
-            self.windows_tray_bytes.1 = packets.len();
-            self.windows_tray_bytes.2 = self.windows_tray_bytes.2.saturating_add(added);
-        }
-        let indexed_frames = self
-            .local
-            .viewport_provider
-            .as_ref()
-            .map(|p| p.through_id)
-            .unwrap_or(0);
-        let total_frames = indexed_frames.max(packets.len() as u64);
-        let total_bytes = self.windows_tray_bytes.2;
-        let now_s = ctx.input(|i| i.time);
-        let (bytes_per_sec, packets_per_sec, sparkline, sparkline_len) =
-            self.windows_tray_sampler
-                .sample(now_s, total_frames, total_bytes, capture_active);
-        crate::tray_windows::TrayTelemetry {
-            capturing: capture_active,
-            can_capture: self.local.capture.capabilities().available,
-            remote_connected: self.local.remote.is_connected(),
-            interface: self.local.capture.interface.clone(),
-            total_frames,
-            bytes_per_sec,
-            packets_per_sec,
-            sparkline,
-            sparkline_len,
-        }
-    }
-
-    #[cfg(windows)]
     fn update_windows_tray(&mut self, ctx: &egui::Context) -> bool {
         use crate::tray_windows::{TrayAction, TrayCloseDecision, TrayLifecycle};
 
@@ -17578,7 +17559,7 @@ impl SharedAnalyzer {
             .unwrap_or_default();
         let mut tray_quit_received = false;
         for action in actions {
-            self.windows_tray_lifecycle.on_action(action);
+            self.windows_tray_lifecycle.on_action(action.clone());
             match action {
                 TrayAction::Show => {
                     crate::platform_window::bring_workbench_to_front(ctx);
@@ -17598,6 +17579,9 @@ impl SharedAnalyzer {
                         self.local.status =
                             crate::i18n::tr(ctx, "Stopping capture…", "正在停止采集…").into();
                     }
+                }
+                TrayAction::Monitor(generation, command) => {
+                    self.handle_monitor_command(ctx, generation, command);
                 }
                 TrayAction::OpenSettings => {
                     self.local.show_settings = true;
@@ -19213,7 +19197,8 @@ mod cross_platform_tests {
         assert_eq!(t1.total_frames, shared.local.session.packets.len() as u64);
         shared.local.session_generation = shared.local.session_generation.wrapping_add(2);
         let t2 = shared.build_windows_tray_telemetry(&ctx, false);
-        assert_eq!(t2.sparkline_len, 0);
+        assert!(t2.readout.history.is_empty());
+        assert_ne!(t1.generation, t2.generation);
     }
 
     #[test]

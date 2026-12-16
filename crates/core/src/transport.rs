@@ -2,7 +2,7 @@
 use crate::{ProtocolKind, ProtocolLayer, VlanStack};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,serde::Serialize,serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub enum TransportProtocol {
     Tcp,
     Udp,
@@ -17,7 +17,7 @@ impl TransportProtocol {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,serde::Serialize,serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct TransportFlowKey {
     pub section: u32,
     pub interface: u32,

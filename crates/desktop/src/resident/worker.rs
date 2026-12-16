@@ -5,7 +5,7 @@ use super::{library::Target, now_ns, Command, MenuBarStyle, Phase, Publication, 
 use crate::{
     live_tail::{merge_tail_rows, IPC_TAIL_BATCH_LIMIT},
     live_telemetry::{
-        compile_watch_rule, ErrorCounts, TelemetrySnapshot, TimelineBin, WatchLiveSample,
+        app_watch, peer_watch, ErrorCounts, TelemetrySnapshot, TimelineBin, WatchLiveSample,
         WatchRule, MAX_STATUS_WATCHES, WATCH_SPARK_SLOTS,
     },
     local_viewport::{ActiveRecording, ActiveWindow},
@@ -923,77 +923,18 @@ impl Recorder {
 
     #[allow(dead_code)]
     pub fn pin_topo_app(&mut self, app_name: &str) -> bool {
-        use crate::source::packet_filter::{
-            FilterCondition, FilterMode, FilterPredicate, FilterRelation, PacketFilterSet,
-        };
-
-        let name = app_name.trim();
-        if name.is_empty() {
-            return false;
-        }
-        let Ok(filter) = PacketFilterSet::new(
-            FilterMode::All,
-            vec![FilterCondition {
-                relation: FilterRelation::Is,
-                predicate: FilterPredicate::ProcessName(name.to_owned()),
-            }],
-        ) else {
-            return false;
-        };
-        let color = self.next_watch_color();
-        let Some(rule) = compile_watch_rule(name.to_owned(), color, &filter) else {
-            return false;
-        };
-        self.pin_watch_rule(rule)
+        app_watch(app_name, self.next_watch_color()).is_some_and(|rule| self.pin_watch_rule(rule))
     }
 
     #[allow(dead_code)]
     pub fn pin_topo_peer(&mut self, peer_label: &str, display_label: &str) -> bool {
-        use crate::source::{
-            packet_filter::{
-                FilterCondition, FilterMode, FilterPredicate, FilterRelation, PacketFilterSet,
-            },
-            Address, AddressDirection, AddressMatcher,
-        };
-
-        let Some((ip, port)) = parse_peer_endpoint(peer_label) else {
-            return false;
-        };
-        let mut conditions = vec![FilterCondition {
-            relation: FilterRelation::Is,
-            predicate: FilterPredicate::Address {
-                direction: AddressDirection::Either,
-                matcher: AddressMatcher::Exact(Address::Ip(ip)),
-            },
-        }];
-        if let Some(port) = port {
-            conditions.push(FilterCondition {
-                relation: FilterRelation::Is,
-                predicate: FilterPredicate::Port {
-                    direction: AddressDirection::Either,
-                    range: port..=port,
-                },
-            });
-        }
-        let Ok(filter) = PacketFilterSet::new(FilterMode::All, conditions) else {
-            return false;
-        };
-        let trimmed_display = display_label.trim();
-        let name = if trimmed_display.is_empty() {
-            peer_label.trim().to_owned()
-        } else {
-            trimmed_display.to_owned()
-        };
-        let color = self.next_watch_color();
-        let Some(rule) = compile_watch_rule(name, color, &filter) else {
-            return false;
-        };
-        self.pin_watch_rule(rule)
+        peer_watch(peer_label, display_label, self.next_watch_color())
+            .is_some_and(|rule| self.pin_watch_rule(rule))
     }
 
     #[allow(dead_code)]
     pub fn format_copy_summary(&self) -> String {
-        use super::menu::{format_bytes, speed};
+        use crate::live_telemetry::display::{format_bytes, speed};
         use std::fmt::Write as _;
 
         let iface = if !self.state.interface.trim().is_empty() {
@@ -1653,22 +1594,6 @@ impl Recorder {
         }
     }
 }
-fn parse_peer_endpoint(raw: &str) -> Option<(std::net::IpAddr, Option<u16>)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Ok(sock) = trimmed.parse::<std::net::SocketAddr>() {
-        return Some((sock.ip(), Some(sock.port())));
-    }
-    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        if let Ok(ip) = inner.parse::<std::net::IpAddr>() {
-            return Some((ip, None));
-        }
-    }
-    trimmed.parse::<std::net::IpAddr>().ok().map(|ip| (ip, None))
-}
-
 fn reserve_bytes(gib: u8) -> u64 {
     u64::from(gib.max(1)) << 30
 }
@@ -1842,6 +1767,7 @@ fn save(
 mod tests {
     use super::*;
     use crate::platform::pktap::test_recording;
+    use crate::live_telemetry::compile_watch_rule;
     use protocol_analyzer_core::{FileCaptureStream, SourceMetadata};
     use protocol_analyzer_paged_history::workbench::LocalHistory;
     use std::io::Write;

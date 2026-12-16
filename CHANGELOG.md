@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Windows Quick Monitor now shows directional rates, a 60-second chart, pinned rules, live topology, bookmarks and alerts. Windows and macOS share rate formatting, log scales and the application and peer rule builders.
+- The diagnostics header identifies the analysis snapshot and explains the frame and byte limits.
+
+### Fixed
+
+- Fixed overlapping connection actions and clipped two-line rows at fractional display scales. Windows control labels use the system UI font when available.
+- Kept Copy Summary and its menu available between compatible live appends. Clicking synchronizes the list before the report takes a strict snapshot.
+- Anchored the Windows panel to the taskbar work area when opened from hidden icons. Numeric updates no longer modify the shell icon.
+
 ## [0.21.15] - 2026-12-15
 
 Windows native system tray & Quick Monitor flyout overhaul, macOS startup deadlock fix, timeline/multi-track hierarchy refinement, and workbench stability release (**Build 135**).

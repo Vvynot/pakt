@@ -81,6 +81,8 @@ Download verified portable archives (`10–14 MB`) from **[GitHub Releases](http
 | **Windows** *(x64 Portable)* | `pakt-0.21.15-windows-x64.zip` | `Pakt.exe` (Win32 Fluent tray flyout, bundled SQLite, zero Npcap), `pakt-cli.exe`, `pakt-agent.exe` |
 | **Linux** *(x86_64 Tarball)* | `pakt-0.21.15-linux-x86_64.tar.gz` | `pakt`, `pakt-cli`, `pakt-agent`, `.desktop` launcher & sample fixtures |
 
+In Windows source builds, single-click the notification icon for [Quick Monitor](docs/platforms-and-comparison.md#windows-quick-monitor). Double-click to restore the workbench or right-click for the tray menu.
+
 Or run from source with stable Rust (Edition 2021):
 
 ```bash

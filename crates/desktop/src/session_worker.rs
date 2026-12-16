@@ -22,6 +22,8 @@ pub enum PrepareCommand {
         observations: Vec<protocol_analyzer_core::Observation>,
     },
     Evidenced {
+        #[cfg(windows)]
+        monitor: Option<crate::tray_windows::SharedMonitor>,
         sequence: u64,
         source: protocol_analyzer_core::SourceMetadata,
         frames: Vec<protocol_analyzer_core::ObservedFrame>,
@@ -65,13 +67,21 @@ impl PreparationWorker {
                         result: Box::new(super::PreparedLiveBatch::plain(source, observations)),
                     },
                     PrepareCommand::Evidenced {
+                        #[cfg(windows)]
+                        monitor,
                         sequence,
                         source,
                         frames,
-                    } => PrepareEvent::Prepared {
-                        sequence,
-                        result: Box::new(super::PreparedLiveBatch::evidenced(source, frames)),
-                    },
+                    } => {
+                        #[cfg(windows)]
+                        if let Some(monitor) = monitor {
+                            monitor.lock().observe(&frames);
+                        }
+                        PrepareEvent::Prepared {
+                            sequence,
+                            result: Box::new(super::PreparedLiveBatch::evidenced(source, frames)),
+                        }
+                    }
                     PrepareCommand::Barrier { sequence } => PrepareEvent::Barrier { sequence },
                 };
                 if outgoing.send(event).is_err() {

@@ -4546,6 +4546,8 @@ fn test_app() -> Analyzer {
         pending_selection_export: None,
         selection_export_rx: None,
         capture: platform::CaptureController::default(),
+        #[cfg(windows)]
+        windows_monitor: None,
         capture_session_started: false,
         capture_ingest_failed: false,
         #[cfg(target_os = "macos")]

@@ -4,6 +4,9 @@
 //! allocation (zero heap allocations for steady-state seen apps/peers/links).
 #![allow(dead_code)]
 
+#[cfg(any(windows, target_os = "macos", test))]
+pub(crate) mod display;
+
 use protocol_analyzer_core::{pktap, Observation, ObservedFrame, PacketDirection};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -117,6 +120,69 @@ pub(crate) struct WatchLiveSample {
     pub total_frames: u64,
     pub errors: u64,
     pub sparkline: Vec<u64>,
+}
+
+/// Both desktop panels pin the raw process identity or numeric endpoint, even
+/// when the visible label uses a friendly name. Preserve a peer's port if present.
+pub(crate) fn app_watch(name: &str, color: u8) -> Option<WatchRule> {
+    use crate::source::packet_filter::{
+        FilterCondition, FilterMode, FilterPredicate, FilterRelation, PacketFilterSet,
+    };
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let filter = PacketFilterSet::new(
+        FilterMode::All,
+        vec![FilterCondition {
+            relation: FilterRelation::Is,
+            predicate: FilterPredicate::ProcessName(name.to_owned()),
+        }],
+    ).ok()?;
+    compile_watch_rule(name.to_owned(), color, &filter)
+}
+
+pub(crate) fn peer_watch(label: &str, display: &str, color: u8) -> Option<WatchRule> {
+    use crate::source::{
+        packet_filter::{FilterCondition, FilterMode, FilterPredicate, FilterRelation, PacketFilterSet},
+        Address, AddressDirection, AddressMatcher,
+    };
+    let (ip, port) = parse_peer_endpoint(label)?;
+    let mut conditions = vec![FilterCondition {
+        relation: FilterRelation::Is,
+        predicate: FilterPredicate::Address {
+            direction: AddressDirection::Either,
+            matcher: AddressMatcher::Exact(Address::Ip(ip)),
+        },
+    }];
+    if let Some(port) = port {
+        conditions.push(FilterCondition {
+            relation: FilterRelation::Is,
+            predicate: FilterPredicate::Port {
+                direction: AddressDirection::Either,
+                range: port..=port,
+            },
+        });
+    }
+    let filter = PacketFilterSet::new(FilterMode::All, conditions).ok()?;
+    let name = if display.trim().is_empty() { label.trim() } else { display.trim() };
+    compile_watch_rule(name.to_owned(), color, &filter)
+}
+
+fn parse_peer_endpoint(raw: &str) -> Option<(std::net::IpAddr, Option<u16>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(sock) = trimmed.parse::<std::net::SocketAddr>() {
+        return Some((sock.ip(), Some(sock.port())));
+    }
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if let Ok(ip) = inner.parse::<std::net::IpAddr>() {
+            return Some((ip, None));
+        }
+    }
+    trimmed.parse::<std::net::IpAddr>().ok().map(|ip| (ip, None))
 }
 
 enum CompiledCondition {

@@ -213,7 +213,7 @@ impl DiagnosticSeverity {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Hash)]
 enum ObjectId {
     Flow(TransportFlowKey),
     Process(Option<source::AppKey>),
@@ -1793,16 +1793,62 @@ fn result_columns<const N: usize>(rect: Rect, mut widths: [f32; N], flexible: us
     })
 }
 
-fn connection_columns(rect: Rect, lang: crate::i18n::Language) -> [Rect; 7] {
-    let action_w = if lang.is_en() { 162.0 } else { 138.0 };
-    result_columns(rect, [0.0, 64.0, 96.0, 74.0, 92.0, 42.0, action_w], 0)
+#[derive(Clone, Copy, Default)]
+struct ConnectionMetrics {
+    filter: f32,
+    stream: f32,
+    handshake: f32,
+}
+
+impl ConnectionMetrics {
+    fn measure(ui: &Ui, lang: crate::i18n::Language) -> Self {
+        let compact = theme::metrics::Size::Compact;
+        let filter = crate::i18n::t(lang, "Filter Flow", "仅看此连接");
+        let stream = crate::i18n::t(lang, "Follow Stream", "追踪流");
+        let title = crate::i18n::t(lang, "Handshake RTT", "三次握手耗时");
+        let handshake = ui.fonts(|f| {
+            f.layout_no_wrap(title.into(), FontId::proportional(11.0), theme::MUTED)
+                .size()
+                .x
+                .ceil()
+                .max(74.0)
+        });
+        Self {
+            filter: compact.button_width(ui, filter) + 2.0,
+            stream: compact.button_width(ui, stream) + 2.0,
+            handshake: handshake + 2.0,
+        }
+    }
+
+    fn actions(self) -> f32 {
+        self.filter + theme::DENSE_GAP + self.stream
+    }
+}
+
+fn connection_columns(rect: Rect, metrics: ConnectionMetrics) -> [Rect; 7] {
+    // Keep room for two-line endpoints first. On wide windows share extra
+    // space across the data columns instead of pushing them against Actions.
+    let extra = (rect.width() - 930.0).max(0.0);
+    result_columns(
+        rect,
+        [
+            0.0,
+            64.0 + extra * 0.11,
+            96.0 + extra * 0.14,
+            metrics.handshake + extra * 0.09,
+            92.0 + extra * 0.14,
+            42.0 + extra * 0.07,
+            metrics.actions(),
+        ],
+        0,
+    )
 }
 
 fn transaction_columns(rect: Rect) -> [Rect; 4] {
     result_columns(rect, [72.0, 0.0, 188.0, 88.0], 1)
 }
 
-fn result_heading(ui: &mut Ui, mode: AnalysisMode, width: f32) {
+fn result_heading(ui: &mut Ui, mode: AnalysisMode, width: f32, metrics: ConnectionMetrics) {
     let lang = crate::i18n::current(ui.ctx());
     let (_, rect) = ui.allocate_space(Vec2::new(width, 24.0));
     let painter = ui.painter_at(rect);
@@ -1841,7 +1887,7 @@ fn result_heading(ui: &mut Ui, mode: AnalysisMode, width: f32) {
                     "操作",
                 ]
             };
-            for (index, (cell, text)) in connection_columns(rect, lang)
+            for (index, (cell, text)) in connection_columns(rect, metrics)
                 .into_iter()
                 .zip(cols)
                 .enumerate()
@@ -1940,22 +1986,15 @@ fn show_result_row(
     size: Vec2,
     wide: bool,
     display: &SelectionDisplay,
+    metrics: ConnectionMetrics,
 ) -> Option<ResultAction> {
     let lang = crate::i18n::current(ui.ctx());
     let (_, rect) = ui.allocate_space(size);
     let painter = ui.painter_at(rect);
-    let stream_button = rect.width() >= 324.0;
-    let action_width = if stream_button {
-        if lang.is_en() {
-            162.0
-        } else {
-            138.0
-        }
-    } else {
-        27.0
-    };
+    let stream_button = rect.width() >= 324.0_f32.max(metrics.actions() + 120.0);
+    let action_width = if stream_button { metrics.actions() } else { 27.0 };
     let action_cell = if wide {
-        connection_columns(rect, lang)[6]
+        connection_columns(rect, metrics)[6]
     } else {
         lane(
             rect,
@@ -1980,11 +2019,15 @@ fn show_result_row(
     } else {
         rect
     };
-    let response = ui.interact(
-        main,
-        ui.make_persistent_id(("analysis-result", ordinal)),
-        Sense::click(),
-    );
+    // Virtual slots are reused. A press must never follow a new object into
+    // the same slot when a page arrives between pointer-down and pointer-up.
+    let row_id = ui.make_persistent_id((
+        "analysis-result",
+        row.payload.scope.generation,
+        ordinal,
+        &row.payload.id,
+    ));
+    let response = ui.interact(main, row_id, Sense::click());
     if selected || response.hovered() || response.has_focus() || ordinal % 2 == 1 {
         let row_bg = rect.shrink2(Vec2::new(2.0, 1.0));
         let (fill, radius) = if selected {
@@ -2048,7 +2091,7 @@ fn show_result_row(
             };
             if wide {
                 let [endpoints, proto, traffic, timing, anomaly, frames, _] =
-                    connection_columns(rect, lang);
+                    connection_columns(rect, metrics);
                 if host.is_some() || domain.is_some() {
                     let (top, bottom) = result_lines(endpoints);
                     label(&painter, top, title, 13.5, theme::INK);
@@ -2142,16 +2185,27 @@ fn show_result_row(
             };
             let button = |width, x| {
                 Rect::from_center_size(
-                    Pos2::new(x + width * 0.5, button_line.center().y),
-                    Vec2::new(width, 24.0),
+                    Pos2::new(
+                        x + width * 0.5,
+                        button_line.center().y.min(rect.bottom() - theme::COMPACT_HEIGHT / 2.0),
+                    ),
+                    Vec2::new(width, theme::COMPACT_HEIGHT),
                 )
             };
             if stream_button {
-                let (filter_w, stream_offset, stream_w) = if lang.is_en() {
-                    (72.0, 77.0, 85.0)
-                } else {
-                    (82.0, 87.0, 51.0)
-                };
+                // ui.put advances its parent to the bottom of the last button.
+                // Isolate the two actions so show_rows keeps its full 44 pt stride.
+                let mut actions = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt(("flow-row-actions", row_id))
+                        .max_rect(action_cell),
+                );
+                actions.set_clip_rect(ui.clip_rect().intersect(action_cell));
+                theme::controls::compact_row(&mut actions);
+                let ui = &mut actions;
+                let filter_w = metrics.filter;
+                let stream_offset = filter_w + theme::DENSE_GAP;
+                let stream_w = metrics.stream;
                 if ui
                     .put(
                         button(filter_w, button_line.left()),
@@ -2180,7 +2234,7 @@ fn show_result_row(
                 let rect = button(25.0, button_line.left());
                 let mut menu_ui = ui.new_child(
                     egui::UiBuilder::new()
-                        .id_salt(("connection-actions", ordinal))
+                        .id_salt(("connection-actions", row_id))
                         .max_rect(rect),
                 );
                 egui::menu::menu_custom_button(&mut menu_ui, theme::compact_button("⋯"), |ui| {
@@ -2309,7 +2363,7 @@ fn show_result_row(
                     );
                     let number = display_frame_number(id, display.display_id_offset);
                     let mut cell_ui = clipped_child(ui, "http-result-frame", cell);
-                    cell_ui.push_id((ordinal, index), |ui| {
+                    cell_ui.push_id((row_id, index, id), |ui| {
                         if ui
                             .add(
                                 egui::Label::new(
@@ -2435,14 +2489,14 @@ impl Analyzer {
         };
         let header = if lang.is_en() {
             format!(
-                "{} {subject} · Checked {} / {} frames{partial}{status}",
+                "{} {subject} · Snapshot · Checked {} / {} frames{partial}{status}",
                 page.rows.len(),
                 page.examined,
                 page.total
             )
         } else {
             format!(
-                "{subject} {} 条 · 已检查 {} / {} 帧{partial}{status}",
+                "{subject} {} 条 · 快照 · 已检查 {} / {} 帧{partial}{status}",
                 page.rows.len(),
                 page.examined,
                 page.total
@@ -2452,12 +2506,12 @@ impl Analyzer {
         if let Some(id) = page.through {
             let tip = if lang.is_en() {
                 format!(
-                    "Snapshot max frame #{}",
+                    "Snapshot max frame #{}\nChecked frames / matches in this snapshot. Live totals may be newer.\nEach scan examines up to {FRAME_LIMIT} frames and 4 MiB of raw data.",
                     display_frame_number(id, display_id_offset)
                 )
             } else {
                 format!(
-                    "快照最大帧号 #{}",
+                    "快照最大帧号 #{}\n已检查帧数 / 此快照命中帧数。实时总数可能已更新。\n每次最多检查 {FRAME_LIMIT} 帧、4 MiB 原始数据。",
                     display_frame_number(id, display_id_offset)
                 )
             };
@@ -2498,9 +2552,14 @@ impl Analyzer {
 
         let width = ui.available_width();
         let wide = width >= WIDE_ANALYSIS;
+        let metrics = if mode == AnalysisMode::Connections {
+            ConnectionMetrics::measure(ui, lang)
+        } else {
+            ConnectionMetrics::default()
+        };
         let row_size = Vec2::new((width - RESULT_GUTTER).max(0.0), 44.0);
         if wide && matches!(mode, AnalysisMode::Connections | AnalysisMode::Transactions) {
-            result_heading(ui, mode, row_size.x);
+            result_heading(ui, mode, row_size.x, metrics);
         }
         let mut interaction = None;
         let list_rect = ui
@@ -2535,6 +2594,7 @@ impl Analyzer {
                                 row_size,
                                 wide,
                                 &display,
+                                metrics,
                             ) {
                                 interaction = Some((row, action, display));
                             }
@@ -2591,8 +2651,28 @@ impl Analyzer {
         }
     }
 
+    // A live append can arrive between two throttled packet-list refreshes.
+    // Only this case may catch up on demand. Keep report_scope strict at freeze.
+    pub(in crate::analyzer) fn can_sync_live_report(&self) -> bool {
+        self.viewport_provider.is_none()
+            && self.follow_live
+            && self.is_actively_streaming()
+            && self.selection.is_none()
+            && !self.replay_active
+            && !self.packet_query_pending()
+            && !self.session.packets.is_empty()
+            && self.analysis_scope().is_some_and(|scope| {
+                let current = self.session.data_revision();
+                !scope.selected_range
+                    && scope.replay.is_none()
+                    && scope.revision != current
+                    && scope.revision.is_prefix_of(current)
+                    && self.accepts_analysis_snapshot(&scope)
+            })
+    }
+
     pub(in crate::analyzer) fn analysis_report_available(&self) -> bool {
-        self.report_scope().is_some()
+        self.report_scope().is_some() || self.can_sync_live_report()
     }
 
     pub(in crate::analyzer) fn show_analysis_report_header(
@@ -4128,6 +4208,152 @@ mod tests {
     }
 
     use super::completed_analysis as page;
+
+    #[test]
+    fn connection_rows_keep_their_stride_and_separate_actions() {
+        use crate::i18n::Language;
+        for lang in [Language::En, Language::ZhCn] {
+            let ctx = egui::Context::default();
+            let app = open(&ctx, "../cli/fixtures/analysis-demo.pcap");
+            crate::analyzer::presentation::change(&ctx, |s| s.language = lang);
+            let connections = page(&app, &ctx, AnalysisMode::Connections);
+            let flow = connections.rows.iter().find(|row| row.is_flow()).unwrap();
+            let display = SelectionDisplay {
+                domain_hint: Some("example.test".into()),
+                display_id_offset: 0,
+            };
+            for dpi in [1.0, 1.25, 1.5, 1.75, 2.0] {
+                for width in [298.0, 360.0, 759.0, 760.0, 2010.0] {
+                    let mut input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 300.0))),
+                        ..Default::default()
+                    };
+                    input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap()
+                        .native_pixels_per_point = Some(dpi);
+                    let wide = width >= WIDE_ANALYSIS;
+                    let output = ctx.run(input, |ctx| {
+                        egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            let metrics = ConnectionMetrics::measure(ui, lang);
+                            let size = Vec2::new(width - RESULT_GUTTER, 44.0);
+                            if wide {
+                                result_heading(ui, AnalysisMode::Connections, size.x, metrics);
+                            }
+                            let start = ui.cursor().top();
+                            for i in 0..3 {
+                                show_result_row(ui, flow, i, false, size, wide, &display, metrics);
+                            }
+                            assert!((ui.cursor().top() - start - 3.0 * size.y).abs() < 0.25);
+                        });
+                    });
+                    if width >= 360.0 {
+                        let buttons: Vec<_> = output.shapes.iter().filter_map(|s| match &s.shape {
+                            egui::Shape::Rect(r) if (r.rect.height() - theme::COMPACT_HEIGHT).abs() < 1.0
+                                && r.rect.width() > 35.0 && r.rect.width() < 160.0 => Some(r.rect),
+                            _ => None,
+                        }).collect();
+                        assert_eq!(buttons.len(), 6, "{lang:?} {dpi} {width}");
+                        for pair in buttons.chunks_exact(2) {
+                            assert!(pair[1].left() - pair[0].right() >= 3.0, "{pair:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_refresh_cannot_retarget_a_pressed_connection_action() {
+        let ctx = egui::Context::default();
+        let app = open(&ctx, "../../fixtures/demo_traffic.pcap");
+        let page = page(&app, &ctx, AnalysisMode::Connections);
+        let rows = &page.rows;
+        assert!(rows[0].payload.id != rows[1].payload.id);
+        let size = Vec2::new(940., 44.);
+        let render = |row: &AnalysisRow, events| {
+            let mut action = None;
+            let mut filter = Pos2::ZERO;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(960., 120.))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::new()).show(ctx, |ui| {
+                    let metrics = ConnectionMetrics::measure(ui, crate::i18n::current(ctx));
+                    let cell = connection_columns(Rect::from_min_size(ui.cursor().min, size), metrics)[6];
+                    filter = Pos2::new(cell.left() + metrics.filter / 2., cell.center().y);
+                    let display = SelectionDisplay { domain_hint: None, display_id_offset: 0 };
+                    action = show_result_row(ui, row, 0, false, size, true, &display, metrics);
+                });
+            });
+            (action, filter)
+        };
+        let (_, filter) = render(&rows[0], vec![]);
+        for pos in [filter, Pos2::new(35., 22.), Pos2::new(915., 22.)] {
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            render(&rows[0], vec![]);
+            render(&rows[0], vec![egui::Event::PointerMoved(pos), click(true)]);
+            assert!(render(&rows[1], vec![click(false)]).0.is_none(), "row changed at {pos:?}");
+            render(&rows[1], vec![click(true)]);
+            assert!(render(&rows[1], vec![click(false)]).0.is_some(), "valid click at {pos:?}");
+        }
+    }
+
+    #[test]
+    fn live_report_catches_up_only_on_click_for_a_compatible_append() {
+        use protocol_analyzer_core::{Observation, SourceMetadata};
+        let ctx = egui::Context::default();
+        let mut app = Analyzer::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+        let data = source::sample().raw(0).unwrap();
+        let source = SourceMetadata { backend: "synthetic".into(), interface: None, clock: None };
+        let obs = |i| Observation {
+            timestamp_ticks: Some(i),
+            ticks_per_second: Some(200),
+            timestamp_offset_seconds: Some(0),
+            section: 0,
+            interface_id: 0,
+            linktype: 1,
+            original_len: data.len() as u32,
+            data: data.clone(),
+        };
+        let mut session = Session::new_live(source.clone()).unwrap();
+        session.append_live((0..100).map(obs).collect()).unwrap();
+        app.load(session, "synthetic".into());
+        app.follow_live = true;
+        app.remote_appending = true;
+        app.selection = None;
+        app.view = (0., 30.);
+        app.rebuild_filter();
+        assert_eq!(app.analysis_report_snapshot().unwrap().matched_frames, 100);
+        for i in 100..110 {
+            let batch = source::PreparedLiveBatch::plain(source.clone(), vec![obs(i)]).unwrap();
+            app.commit_capture_batch(batch);
+            assert!(app.analysis_report_available());
+            assert!(app.analysis_report_snapshot().is_err(), "stale snapshot accepted");
+            if i != 109 {
+                app.rebuild_filter();
+                assert!(app.analysis_report_available());
+            }
+        }
+        app.selection = Some((0., 1.));
+        assert!(!app.analysis_report_available());
+        app.selection = None;
+        app.replay_active = true;
+        assert!(!app.analysis_report_available());
+        app.replay_active = false;
+        app.pending_frame_query = Some(app.analysis_scope().unwrap().query);
+        assert!(!app.analysis_report_available());
+        app.pending_frame_query = None;
+        app.handle_analysis_report_action(&ctx, ReportAction::CopyReportMarkdown);
+        assert_eq!(app.analysis_report_jobs.len(), 1);
+        assert_eq!(app.analysis_report_snapshot().unwrap().matched_frames, 110);
+    }
 
     #[test]
     fn rich_results_paint_responsive_tables_domain_hints_and_absolute_diagnostics() {
