@@ -18,7 +18,7 @@ qa-resident = []
 [dependencies]
 protocol-analyzer-core = { path = "../core" }
 protocol-analyzer-paged-history = { path = "../paged-history" }
-eframe = "0.31"
+eframe = "0.38"
 libc = "0.2"
 # eframe already supplies this implementation. Its FIFO lock avoids starving an export.
 parking_lot = "0.12"
